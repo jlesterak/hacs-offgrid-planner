@@ -640,3 +640,21 @@ def test_power_level_normal_allows_the_first_two_shed_steps():
     assert power_level(three, three, 60, 20)[0] == "conserve"
     assert {lv for _, lv in level_by_day(three, three)} == {"conserve"}
     assert power_level(sc, sc, 60, 20) == ("normal", "no shedding needed today")  # no 'unless full': no surplus
+
+
+def test_scale_step_dims_a_load_last():
+    """'Indoor lights: 55 %' keeps the load on its schedule at 55 % of its watts (2026-11-21: lights dim last)."""
+    st = parse_step("Indoor lights → 55 %", "Indoor lights: 55 %")
+    assert st.load_name == "Indoor lights" and st.scale == pytest.approx(0.55) and not st.schedule.rules
+    assert parse_step("NAS → off", "NAS: off").scale is None
+    lights = parse_load("Indoor lights", "20 W, 7-22, DC")
+    lm = _trailer()
+    lm = LoadModel(lm.base, (*lm.loads, lights), (*lm.steps, st), tz="UTC", inverter_efficiency=1.0)
+    assert lm.active_steps()[-1].label == "Indoor lights → 55 %"
+    day = [WeatherPeriod(dt.datetime(2026, 9, 14, h, tzinfo=UTC), 1.0, 0, 10.0) for h in range(24)]
+    n = len(lm.active_steps())
+    # Inverter off doesn't touch the DC lights; the last step saves 45 % of their 15 h × 20 W.
+    assert sum(lm.series(day, n - 1)) - sum(lm.series(day, n)) == pytest.approx(0.45 * 20 * 15)
+    effect = lm.step_effects(day, n)[-1]
+    assert effect["step"] == "Indoor lights → 55 %" and effect["saved_wh"] == pytest.approx(135)
+    assert effect["also_cuts"] == []

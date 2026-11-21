@@ -18,6 +18,7 @@ A checked-off load is not in use at all.
 
 Shed steps (ordered, top first; one to-do item each). Each step cuts one load down to a schedule:
     "NAS: 18-22"      "Starlink + router: 8-17 weekdays"      "Inverter: off"
+or scales it while it runs: "Indoor lights: 55 %" (the load draws 55 % of its watts; HA does the dimming).
 Steps apply cumulatively from the top; for the same load the most restrictive schedule wins
 (a load runs only when its normal schedule and every applied step allow it). Cutting the supply
 (inverter) also stops every load that needs it outside the remaining hours.
@@ -165,6 +166,7 @@ class ShedStep:
     load_name: str
     schedule: Schedule
     enabled: bool = True
+    scale: float | None = None  # 'Load: 55 %': the load runs at this share of its watts instead of being cut
 
 
 @dataclass(frozen=True)
@@ -295,10 +297,11 @@ class LoadModel:
                 out.append(st)
         return out
 
-    def _limits(self, level: int) -> dict[str, list[Schedule]]:
-        limits: dict[str, list[Schedule]] = {}
+    def _limits(self, level: int) -> dict[str, list[Schedule | float]]:
+        """Load name → the applied steps' schedules, and scales (floats) for '55 %' steps."""
+        limits: dict[str, list[Schedule | float]] = {}
         for st in self.active_steps()[:level]:
-            limits.setdefault(st.load_name.casefold(), []).append(st.schedule)
+            limits.setdefault(st.load_name.casefold(), []).append(st.schedule if st.scale is None else st.scale)
         return limits
 
     @property
@@ -315,18 +318,19 @@ class LoadModel:
         running = self.power_w(local, 0.0, level)[1]
         return all(ld.name in running for ld in ruled)
 
-    def _on(self, ld: Load, local: dt.datetime, limits: dict[str, list[Schedule]], supply_on: bool,
+    def _on(self, ld: Load, local: dt.datetime, limits: dict[str, list[Schedule | float]], supply_on: bool,
             limited: bool = False) -> bool:
         if not ld.in_use or not ld.schedule.active(local):
             return False
         if limited and ld.unless_full is not None and not ld.unless_full.active(local):
             return False
-        if any(not s.active(local) for s in limits.get(ld.name.casefold(), ())):
+        if any(isinstance(s, Schedule) and not s.active(local) for s in limits.get(ld.name.casefold(), ())):
             return False
         return supply_on or not ld.needs_inverter or ld.supply
 
     def power_w(self, local: dt.datetime, temp_c: float, level: int = 0,
-                limits: dict[str, list[Schedule]] | None = None, limited: bool = False) -> tuple[float, set[str]]:
+                limits: dict[str, list[Schedule | float]] | None = None,
+                limited: bool = False) -> tuple[float, set[str]]:
         """Battery-side power at a local time with the first `level` steps applied, and the loads running.
         `limited`: this time belongs to a night without a full charge ('unless full' schedules apply)."""
         limits = self._limits(level) if limits is None else limits
@@ -341,6 +345,9 @@ class LoadModel:
                 total += ld.watts
                 continue
             w = ld.watts
+            for s in limits.get(ld.name.casefold(), ()):
+                if not isinstance(s, Schedule):
+                    w *= s
             if ld.hours_per_day is not None:
                 sched_h = ld.schedule.hours_on(local)
                 w *= min(1.0, ld.hours_per_day / sched_h) if sched_h > 0 else 0.0
@@ -503,6 +510,9 @@ def parse_step(summary: str, description: str | None, completed: bool = False) -
             continue
         parts = _ARROW.split(text.strip(), maxsplit=1)
         if len(parts) == 2 and parts[0] and parts[1]:
+            if pct := re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*%\s*", re.sub(r"\(.*?\)", "", parts[1])):
+                return ShedStep(label=summary.strip(), load_name=parts[0].strip(), schedule=Schedule.always(),
+                                enabled=not completed, scale=min(1.0, float(pct.group(1)) / 100))
             return ShedStep(label=summary.strip(), load_name=parts[0].strip(),
                             schedule=parse_schedule(re.sub(r"\(.*?\)", "", parts[1])), enabled=not completed)
     return None

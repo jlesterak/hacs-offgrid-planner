@@ -45,6 +45,8 @@ This one assumes it isn't.
     `NAS: 18-22`, `Starlink + router: 8-17 weekdays, off weekends`, `Inverter: off`. Steps apply cumulatively;
     the most restrictive schedule for a load wins, and cutting the inverter also stops the AC loads that need
     it (the advice lists what else each step cuts and how much it saves).
+    A step can also **scale** a load instead of cutting it: `Indoor lights: 55 %` keeps the load on its schedule at
+    55 % of its watts (for dimmable loads; your automation does the dimming when the step shows in `steps`).
   - Items the planner can't parse are listed in the Status `problems` attribute, and so are a load with watts
     but no hours or schedule (it counts as 24/7), a load model check far from 1 (see Entities), and a duty load (`h/day in …`)
     whose window reaches outside the inverter's hours: its time is spread over the whole window, so that share is lost.
