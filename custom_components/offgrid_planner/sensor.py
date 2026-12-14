@@ -187,14 +187,16 @@ SENSORS: tuple[PlannerSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfDensity.MICROGRAMS_PER_CUBIC_METER, suggested_display_precision=0,
         value=lambda d: (n := air_now(d)) and n.pm2_5),
     PlannerSensorDescription(
-        # The planning scenario's lowest-SOC error one day ahead (forecast − measured, points; negative = too
-        # dark). Attributes: every scenario and lead, with days scored and how often the battery went lower.
-        key="forecast_check", native_unit_of_measurement=PERCENTAGE, state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC, suggested_display_precision=1,
-        value=lambda d: d.forecast_check.get(d.plan.planning_scenario, {}).get("lead_1", {}).get("min_bias"),
+        # The planning scenario's daily net-energy error one day ahead (forecast − measured Wh; negative = too
+        # dark). Attributes: every scenario and lead, with days scored and how often the day came out worse.
+        # No state_class: a daily diagnostic, the recorder's history is enough.
+        key="forecast_check", native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
+        entity_category=EntityCategory.DIAGNOSTIC, suggested_display_precision=0,
+        value=lambda d: d.forecast_check.get(d.plan.planning_scenario, {}).get("lead_1", {}).get("bias_wh"),
         attrs=lambda d: {"scenarios": d.forecast_check, "planning_scenario": d.plan.planning_scenario,
-                         "note": "min_bias/max_bias: forecast − measured daily low/high SOC (points), "
-                                 "no-action run; below: share of days the battery went lower than forecast"}),
+                         "note": "bias_wh/mae_wh: forecast − measured net energy per day (solar − load, no "
+                                 "shedding; measured = SOC change × capacity); below: share of days that came "
+                                 "out worse than forecast"}),
     PlannerSensorDescription(
         key="weather_updated", device_class=SensorDeviceClass.TIMESTAMP, entity_category=EntityCategory.DIAGNOSTIC,
         value=lambda d: d.weather_fetched),

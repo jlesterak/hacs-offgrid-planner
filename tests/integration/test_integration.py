@@ -551,12 +551,12 @@ async def test_forecast_check_scores_a_recorded_day(hass: HomeAssistant, env, ai
     today = dt_util.now().date()
     two_ago, yesterday = (today - dt.timedelta(days=d) for d in (2, 1))
     planning = coordinator.data.plan.planning_scenario
-    coordinator.check.issued[two_ago.isoformat()] = {planning: {yesterday.isoformat(): [30.0, 80.0]}}
-    coordinator.check.actual[yesterday.isoformat()] = [40.0, 85.0]
+    coordinator.check.issued[two_ago.isoformat()] = {planning: {yesterday.isoformat(): -2000}}
+    coordinator.check.actual[yesterday.isoformat()] = [50.0, 40.0]  # lost 10 points of the default 6240 Wh
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     state = hass.states.get(sensor)
-    assert float(state.state) == -10.0  # forecast low 30, measured 40: ten points too dark
+    assert float(state.state) == -2000 + 624  # forecast -2000 Wh, measured -624 Wh: too dark
     assert state.attributes["scenarios"][planning]["lead_1"]["days"] == 1
     assert coordinator.check.actual[today.isoformat()]  # the live SOC is noted
 

@@ -66,7 +66,7 @@ from .const import (
 )
 from .core import destination as dest
 from .core.battery import BatteryConfig, GeneratorConfig
-from .core.forecastcheck import ForecastCheck, day_extremes
+from .core.forecastcheck import ForecastCheck, day_net_wh
 from .core.learn import Learner, Mode, Phase, apply_to_description
 from .core.loadcheck import EnergyMeter, LoadCheck, fitted_baseline_w, hour_key, last_night
 from .core.loads import BaseLoad, Load, LoadModel, ShedStep, parse_load, parse_step
@@ -132,7 +132,7 @@ class PlannerData:
     level: str = "normal"  # surplus / normal / conserve / critical, today
     level_reason: str = ""
     level_by_day: list[tuple[date, str]] = field(default_factory=list)
-    forecast_check: dict[str, Any] = field(default_factory=dict)  # per scenario and lead: SOC forecast vs measured
+    forecast_check: dict[str, Any] = field(default_factory=dict)  # per scenario and lead: daily net Wh, forecast vs measured
     tilt_azimuth: tuple[float, str] = (180.0, "option")  # where the panels face when tilted, and its source
 
 
@@ -221,7 +221,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         self._dest: dict[str, Any] = {}
         self._dest_cached: tuple[str, Destination | None] | None = None
         self._meter_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.meter")
-        # Daily SOC forecasts and measured daily low/high, to score the forecast (~35 days, small).
+        # Daily net-energy forecasts and the measured SOC change, to score the forecast (~35 days, small).
         self._check_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.forecast")
         self.check = ForecastCheck()
 
@@ -649,7 +649,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         self._level, level_reason = power_level(expected, planning, soc, cfg.reserve_soc, self._level)
 
         zone = dt_util.get_time_zone(tz)
-        if self.check.record(dt_util.as_local(now), {name: day_extremes(sc.starts, sc.no_action.soc, zone)
+        if self.check.record(dt_util.as_local(now), {name: day_net_wh(sc.starts, sc.pv_w, sc.load_no_action_w, zone)
                                                     for name, sc in plan.scenarios.items()}):
             self._check_store.async_delay_save(self.check.to_dict, 60)
         self.meter.prune(now)
@@ -680,5 +680,5 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                            destination=await self._destination(loads, steps),
                            level=self._level, level_reason=level_reason,
                            level_by_day=level_by_day(expected, planning),
-                           forecast_check=self.check.score(today),
+                           forecast_check=self.check.score(today, battery.capacity_wh),
                            tilt_azimuth=self.tilt_azimuth())
