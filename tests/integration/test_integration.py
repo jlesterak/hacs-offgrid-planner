@@ -539,3 +539,22 @@ async def test_inverter_overnight_only_after_a_full_charge(hass: HomeAssistant, 
     assert state.attributes["by_day"][0]["date"] == coordinator.full_days[0]
     # Full today counts for tonight even once the SOC has dropped again (unless the week ahead needs shedding).
     assert coordinator.data.plan.scenarios["expected"].tonight["full"]
+
+
+async def test_forecast_check_scores_a_recorded_day(hass: HomeAssistant, env, aioclient_mock) -> None:
+    entry = await _setup(hass, aioclient_mock)
+    coordinator = entry.runtime_data
+    sensor = "sensor.off_grid_planner_forecast_check"
+    assert hass.states.get(sensor) is not None  # no scored day yet: unknown, but present
+    # A forecast made two days ago for yesterday, and yesterday's measured low/high.
+    today = dt_util.now().date()
+    two_ago, yesterday = (today - dt.timedelta(days=d) for d in (2, 1))
+    planning = coordinator.data.plan.planning_scenario
+    coordinator.check.issued[two_ago.isoformat()] = {planning: {yesterday.isoformat(): [30.0, 80.0]}}
+    coordinator.check.actual[yesterday.isoformat()] = [40.0, 85.0]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get(sensor)
+    assert float(state.state) == -10.0  # forecast low 30, measured 40: ten points too dark
+    assert state.attributes["scenarios"][planning]["lead_1"]["days"] == 1
+    assert coordinator.check.actual[today.isoformat()]  # the live SOC is noted

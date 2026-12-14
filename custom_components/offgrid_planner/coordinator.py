@@ -65,6 +65,7 @@ from .const import (
 )
 from .core import destination as dest
 from .core.battery import BatteryConfig, GeneratorConfig
+from .core.forecastcheck import ForecastCheck, day_extremes
 from .core.learn import Learner, Mode, Phase, apply_to_description
 from .core.loadcheck import EnergyMeter, LoadCheck, fitted_baseline_w, hour_key, last_night
 from .core.loads import BaseLoad, Load, LoadModel, ShedStep, parse_load, parse_step
@@ -130,6 +131,7 @@ class PlannerData:
     level: str = "normal"  # surplus / normal / conserve / critical, today
     level_reason: str = ""
     level_by_day: list[tuple[date, str]] = field(default_factory=list)
+    forecast_check: dict[str, Any] = field(default_factory=dict)  # per scenario and lead: SOC forecast vs measured
 
 
 @dataclass
@@ -217,6 +219,9 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         self._dest: dict[str, Any] = {}
         self._dest_cached: tuple[str, Destination | None] | None = None
         self._meter_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.meter")
+        # Daily SOC forecasts and measured daily low/high, to score the forecast (~35 days, small).
+        self._check_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.forecast")
+        self.check = ForecastCheck()
 
     def opt(self, key: str) -> Any:
         return self.config_entry.options.get(key, self.config_entry.data.get(key, DEFAULTS.get(key)))
@@ -229,6 +234,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
             self._slow = {"lat": self._cache.get("lat"), "lon": self._cache.get("lon"),
                           "ensemble": self._cache.pop("ensemble")}
         self._dest = await self._dest_store.async_load() or {}
+        self.check = ForecastCheck.from_dict(await self._check_store.async_load())
         meter = await self._meter_store.async_load()
         if meter:
             self.meter.hours = meter.get("hours", {})
@@ -281,6 +287,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                 return
             try:
                 newly_full = self._note_full(float(new.state))
+                self._note_soc(float(new.state))
             except ValueError:
                 newly_full = False
             if not self.last_update_success or newly_full:
@@ -297,6 +304,11 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         self.full_days = [*self.full_days, today][-3:]
         self._shed_store.async_delay_save(self._lists, 60)
         return True
+
+    @callback
+    def _note_soc(self, soc: float) -> None:
+        if self.check.note_soc(dt_util.now().date(), soc):
+            self._check_store.async_delay_save(self.check.to_dict, 600)  # SD card: batch the writes
 
     # --- measured load (for the model check) -----------------------------------------
 
@@ -583,6 +595,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
             raise UpdateFailed("No forecast yet (never online since setup)")
         soc = self._soc()
         self._note_full(soc)
+        self._note_soc(soc)
         loads, steps, problems = self._loads()
         now = dt_util.utcnow()
 
@@ -608,6 +621,10 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         expected, planning = plan.scenarios[SCENARIO_EXPECTED], plan.scenarios[plan.planning_scenario]
         self._level, level_reason = power_level(expected, planning, soc, cfg.reserve_soc, self._level)
 
+        zone = dt_util.get_time_zone(tz)
+        if self.check.record(dt_util.as_local(now), {name: day_extremes(sc.starts, sc.no_action.soc, zone)
+                                                    for name, sc in plan.scenarios.items()}):
+            self._check_store.async_delay_save(self.check.to_dict, 60)
         self.meter.prune(now)
         past = [p for p in scenarios[SCENARIO_EXPECTED] if p.start < now]
         # A past hour's night (the evening 12 h back) counts as earned only if that day saw a full charge.
@@ -635,4 +652,5 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                            air=parse_air(self._slow["air"]) if self._slow.get("air") else [],
                            destination=await self._destination(loads, steps),
                            level=self._level, level_reason=level_reason,
-                           level_by_day=level_by_day(expected, planning))
+                           level_by_day=level_by_day(expected, planning),
+                           forecast_check=self.check.score(today))

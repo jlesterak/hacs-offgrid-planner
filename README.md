@@ -89,7 +89,12 @@ the generator's allowed hours), **Shed level** (how many shed steps to apply in 
 cycle that began yesterday; `by_day` lists every cycle's level, **Shed saving** is what the current cycle's steps save
 from now to its end,
 `next_shed` the first later day that needs more, and `generator_also_needed` when every step is not enough),
-binary sensors for tilt/shed/generator, **Aerosol optical depth** and **PM2.5 forecast** for the current hour
+binary sensors for tilt/shed/generator, **Forecast check** (diagnostic: each day after noon the plan's predicted
+lowest/highest SOC for the next days is kept, about 35 days in its own small store, and scored against the measured
+daily low/high; state = the planning scenario's low-SOC error one day ahead, forecast − measured in points, negative
+= too dark; attributes give every scenario at 1 and 2 days ahead with `days`, `min_bias`, `min_mae`, `max_bias` and
+`below`, the share of days the battery went lower than forecast, about 0.1 for a well-calibrated 10 % bad week.
+The forecast is the no-action run, so shedding, tilting or a generator run make real days brighter than it), **Aerosol optical depth** and **PM2.5 forecast** for the current hour
 (attributes: 24 h maxima and an hourly `forecast`), **Smoke next 24 h** (PM2.5 forecast to reach 35.5 µg/m³, the
 EPA "unhealthy for sensitive groups" level; unknown when the cached forecast no longer covers now), adjustable **Reserve SOC** and **Site horizon factor**, a `week`
 attribute on Status (per day: expected and bad-week solar, load, lowest/highest/end SOC, generator hours; not recorded)

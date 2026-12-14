@@ -133,6 +133,9 @@
       "weather_updated": {
         "name": "Forecast downloaded"
       },
+      "forecast_check": {
+        "name": "Forecast check"
+      },
       "learning": {
         "name": "Learning",
         "state": {
