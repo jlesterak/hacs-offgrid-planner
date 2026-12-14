@@ -25,6 +25,7 @@ from .const import (
     CONF_SOC_ENTITY,
     CONF_SYSTEM_FACTOR,
     CONF_TILT_AZIMUTH,
+    CONF_TILT_AZIMUTH_ENTITY,
     CONF_TILT_DEG,
     CONF_TILT_END,
     CONF_TILT_START,
@@ -61,6 +62,8 @@ def _schema(current: dict[str, Any]) -> vol.Schema:
         vol.Required(CONF_HEAT_W_PER_DEGC, default=d(CONF_HEAT_W_PER_DEGC)): _num(0, 100, 0.1, "W/°C"),
         vol.Required(CONF_TILT_DEG, default=d(CONF_TILT_DEG)): _num(0, 45, 0.5, "°"),
         vol.Required(CONF_TILT_AZIMUTH, default=d(CONF_TILT_AZIMUTH)): _num(0, 359, 1, "°"),
+        vol.Optional(CONF_TILT_AZIMUTH_ENTITY, description={"suggested_value": current.get(CONF_TILT_AZIMUTH_ENTITY)}):
+            selector.EntitySelector(selector.EntitySelectorConfig(domain=["input_number", "number", "sensor"])),
         vol.Required(CONF_TILT_START, default=d(CONF_TILT_START)): _num(0, 24, 0.5, "h"),
         vol.Required(CONF_TILT_END, default=d(CONF_TILT_END)): _num(0, 24, 0.5, "h"),
         vol.Required(CONF_JACK_WH, default=d(CONF_JACK_WH)): _num(0, 1000, 1, "Wh"),

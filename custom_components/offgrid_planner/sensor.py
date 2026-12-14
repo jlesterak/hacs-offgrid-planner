@@ -141,7 +141,8 @@ SENSORS: tuple[PlannerSensorDescription, ...] = (
         attrs=lambda d: _model_attrs(d, "tomorrow")),
     PlannerSensorDescription(
         key="tilt_gain", native_unit_of_measurement=UnitOfEnergy.WATT_HOUR, suggested_display_precision=0,
-        value=lambda d: round(_expected(d).tilt_gain_wh_per_day)),
+        value=lambda d: round(_expected(d).tilt_gain_wh_per_day),
+        attrs=lambda d: {"tilt_direction": round(d.tilt_azimuth[0]), "tilt_direction_from": d.tilt_azimuth[1]}),
     PlannerSensorDescription(
         key="shed_saving", native_unit_of_measurement=UnitOfEnergy.WATT_HOUR, suggested_display_precision=0,
         value=lambda d: round(_planning(d).shed_saving_wh_per_day)),

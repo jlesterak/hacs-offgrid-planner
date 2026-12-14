@@ -17,6 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 from custom_components.offgrid_planner.const import (
     CONF_BATTERY_POWER,
     CONF_SOC_ENTITY,
+    CONF_TILT_AZIMUTH_ENTITY,
     DEFAULT_LOADS,
     DEFAULT_STEPS,
     DOMAIN,
@@ -558,3 +559,35 @@ async def test_forecast_check_scores_a_recorded_day(hass: HomeAssistant, env, ai
     assert float(state.state) == -10.0  # forecast low 30, measured 40: ten points too dark
     assert state.attributes["scenarios"][planning]["lead_1"]["days"] == 1
     assert coordinator.check.actual[today.isoformat()]  # the live SOC is noted
+
+
+async def test_tilt_direction_follows_the_helper(hass: HomeAssistant, env, aioclient_mock) -> None:
+    helper = "input_number.trailer_tilt_direction"
+    hass.states.async_set(helper, "180")
+    _mock_weather(aioclient_mock)
+    entry = MockConfigEntry(domain=DOMAIN, title="Off-Grid Planner",
+                            data={CONF_SOC_ENTITY: "sensor.battery_soc", CONF_TILT_AZIMUTH_ENTITY: helper})
+    await _setup_entry_only(hass, entry)
+    coordinator = entry.runtime_data
+    gain = "sensor.off_grid_planner_tilt_gain_per_day"
+    south = hass.states.get(gain)
+    assert south.attributes["tilt_direction"] == 180 and south.attributes["tilt_direction_from"] == helper
+
+    hass.states.async_set(helper, "0")  # parked the other way round: tilting faces the panels north
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    north = hass.states.get(gain)
+    assert north.attributes["tilt_direction"] == 0
+    assert float(north.state) < float(south.state)
+
+    hass.states.async_set(helper, "unavailable")  # helper gone: back to the fixed option
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    back = hass.states.get(gain)
+    assert back.attributes["tilt_direction_from"] == "option" and back.state == south.state
+
+
+async def _setup_entry_only(hass, entry):
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()

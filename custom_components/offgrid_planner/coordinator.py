@@ -39,6 +39,7 @@ from .const import (
     CONF_SOC_ENTITY,
     CONF_SYSTEM_FACTOR,
     CONF_TILT_AZIMUTH,
+    CONF_TILT_AZIMUTH_ENTITY,
     CONF_TILT_DEG,
     CONF_TILT_END,
     CONF_TILT_START,
@@ -131,7 +132,8 @@ class PlannerData:
     level: str = "normal"  # surplus / normal / conserve / critical, today
     level_reason: str = ""
     level_by_day: list[tuple[date, str]] = field(default_factory=list)
-    forecast_check: dict[str, Any] = field(default_factory=dict)  # per scenario and lead: SOC forecast vs measured
+    forecast_check: dict[str, Any] = field(default_factory=dict)
+    tilt_azimuth: tuple[float, str] = (180.0, "option")  # where the panels face when tilted, and its source  # per scenario and lead: SOC forecast vs measured
 
 
 @dataclass
@@ -507,7 +509,32 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                 steps.append(step)
         return loads, steps, problems
 
-    def _configs(self, loads, steps, tz: str):
+    def tilt_azimuth(self, here: bool = True) -> tuple[float, str]:
+        """Where the panels face when tilted, and from where: the helper entity when set and valid (here, now),
+        else the fixed option (also for planned destinations: the trailer's facing there is not known)."""
+        entity = self.opt(CONF_TILT_AZIMUTH_ENTITY)
+        if here and entity and (state := self.hass.states.get(entity)) is not None:
+            try:
+                az = float(state.state)
+            except ValueError:
+                az = None
+            if az is not None and 0 <= az <= 360:
+                return az % 360, entity
+        return float(self.opt(CONF_TILT_AZIMUTH)), "option"
+
+    @callback
+    def async_watch_tilt(self) -> CALLBACK_TYPE | None:
+        """Replan soon after the tilt direction helper changes (the hourly plan would be slow to show it)."""
+        if not (entity := self.opt(CONF_TILT_AZIMUTH_ENTITY)):
+            return None
+
+        @callback
+        def _changed(event) -> None:
+            self.hass.async_create_task(self.async_request_refresh())
+
+        return async_track_state_change_event(self.hass, [entity], _changed)
+
+    def _configs(self, loads, steps, tz: str, here: bool = True):
         """The array, battery, load model, generator and planner settings for a site in time zone `tz`."""
         array = ArrayConfig(rated_w=float(self.opt(CONF_RATED_W)), k=float(self.opt(CONF_SYSTEM_FACTOR)),
                             site_horizon=self.numbers[NUMBER_SITE_HORIZON])
@@ -522,7 +549,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         cfg = PlannerConfig(
             reserve_soc=self.numbers[NUMBER_RESERVE],
             jack_wh_per_day=float(self.opt(CONF_JACK_WH)),
-            tilt=TiltPlan(tilt_deg=float(self.opt(CONF_TILT_DEG)), panel_az=float(self.opt(CONF_TILT_AZIMUTH)),
+            tilt=TiltPlan(tilt_deg=float(self.opt(CONF_TILT_DEG)), panel_az=self.tilt_azimuth(here)[0],
                           start_hour=float(self.opt(CONF_TILT_START)),
                           end_hour=float(self.opt(CONF_TILT_END)), tz=tz))
         battery = BatteryConfig(capacity_wh=float(self.opt(CONF_CAPACITY_WH)))
@@ -571,7 +598,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
             req = self._dest["request"]
             start, tz = date.fromisoformat(req["start"]), req["timezone"]
             weather = dest.scenarios(self._dest["source"], self._dest["raw"], start, req["days"])
-            array, battery, load_model, generator, cfg = self._configs(loads, steps, tz)
+            array, battery, load_model, generator, cfg = self._configs(loads, steps, tz, here=False)
             now = datetime.combine(start, time(), tzinfo=ZoneInfo(tz)).astimezone(UTC)
             plan = await self.hass.async_add_executor_job(
                 make_plan, weather, now, req["soc"], req["latitude"], req["longitude"], array, battery,
@@ -653,4 +680,5 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                            destination=await self._destination(loads, steps),
                            level=self._level, level_reason=level_reason,
                            level_by_day=level_by_day(expected, planning),
-                           forecast_check=self.check.score(today))
+                           forecast_check=self.check.score(today),
+                           tilt_azimuth=self.tilt_azimuth())

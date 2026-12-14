@@ -2,7 +2,9 @@
 
 Forecast-driven advice for off-grid and mobile solar setups (trailers, vans, cabins):
 
-- **Tilt**: when tilting the rig by day is worth it (flat roof arrays lose a lot at low sun).
+- **Tilt**: when tilting the rig by day is worth it (flat roof arrays lose a lot at low sun). If the rig doesn't
+  always park the same way round, point the optional **Tilt direction helper** at a number helper and set where the
+  panels face when tilted at each site; the gain (and the advice) follows it (`tilt_direction` on Tilt gain).
 - **Shed loads**: which loads to switch off, in *your* priority order, to stay above a reserve for the week.
 - **Generator**: when you'll need it, for about how long, and how much fuel, respecting quiet hours.
 
@@ -83,7 +85,7 @@ answer on its own, with `reason`, `peak_soc`, `full_at`, the bad-week answer and
 
 Status (`ok` / `tilt` / `shed` / `generator`, with an `advice` attribute), lowest SOC next 7 days
 (expected and bad week, with an hourly `soc_forecast` attribute that isn't recorded), reserve reached
-without action, solar today/tomorrow, tilt gain, shed saving, generator hours / first run / fuel, **Generator first run length** and **Generator energy next 7 days**
+without action, solar today/tomorrow, tilt gain (`tilt_direction`, `tilt_direction_from`), shed saving, generator hours / first run / fuel, **Generator first run length** and **Generator energy next 7 days**
 (kWh into the battery; both list every recommended `runs` entry with start, end, hours, kWh and fuel, within
 the generator's allowed hours), **Shed level** (how many shed steps to apply in the current cycle, noon to noon, top first; before noon that is the
 cycle that began yesterday; `by_day` lists every cycle's level, **Shed saving** is what the current cycle's steps save

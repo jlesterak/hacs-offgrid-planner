@@ -25,6 +25,7 @@ CONF_FRIDGE_W = "fridge_w"
 CONF_HEAT_W_PER_DEGC = "heat_w_per_degc"
 CONF_TILT_DEG = "tilt_deg"
 CONF_TILT_AZIMUTH = "tilt_azimuth"
+CONF_TILT_AZIMUTH_ENTITY = "tilt_azimuth_entity"  # optional: a helper with where the panels face today (°)
 CONF_TILT_START = "tilt_start_hour"
 CONF_TILT_END = "tilt_end_hour"
 CONF_JACK_WH = "jack_wh_per_day"

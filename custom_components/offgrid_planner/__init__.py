@@ -74,6 +74,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OffgridConfigEntry) -> b
     if unsub_meter := coordinator.async_start_meter():
         entry.async_on_unload(unsub_meter)
     entry.async_on_unload(coordinator.async_watch_soc())
+    if unsub_tilt := coordinator.async_watch_tilt():
+        entry.async_on_unload(unsub_tilt)
     await coordinator.async_refresh()
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
