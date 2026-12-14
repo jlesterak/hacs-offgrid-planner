@@ -132,8 +132,8 @@ class PlannerData:
     level: str = "normal"  # surplus / normal / conserve / critical, today
     level_reason: str = ""
     level_by_day: list[tuple[date, str]] = field(default_factory=list)
-    forecast_check: dict[str, Any] = field(default_factory=dict)
-    tilt_azimuth: tuple[float, str] = (180.0, "option")  # where the panels face when tilted, and its source  # per scenario and lead: SOC forecast vs measured
+    forecast_check: dict[str, Any] = field(default_factory=dict)  # per scenario and lead: SOC forecast vs measured
+    tilt_azimuth: tuple[float, str] = (180.0, "option")  # where the panels face when tilted, and its source
 
 
 @dataclass
