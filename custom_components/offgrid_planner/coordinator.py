@@ -224,6 +224,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         # Daily net-energy forecasts and the measured SOC change, to score the forecast (~35 days, small).
         self._check_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.forecast")
         self.check = ForecastCheck()
+        self._check_dirty = False
 
     def opt(self, key: str) -> Any:
         return self.config_entry.options.get(key, self.config_entry.data.get(key, DEFAULTS.get(key)))
@@ -309,8 +310,10 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
 
     @callback
     def _note_soc(self, soc: float) -> None:
+        # Memory only: a delayed save from here would be pushed back by every SOC change (~1/min) and never land.
+        # The plan refresh saves it.
         if self.check.note_soc(dt_util.now().date(), soc):
-            self._check_store.async_delay_save(self.check.to_dict, 600)  # SD card: batch the writes
+            self._check_dirty = True
 
     # --- measured load (for the model check) -----------------------------------------
 
@@ -651,6 +654,9 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         zone = dt_util.get_time_zone(tz)
         if self.check.record(dt_util.as_local(now), {name: day_net_wh(sc.starts, sc.pv_w, sc.load_no_action_w, zone)
                                                     for name, sc in plan.scenarios.items()}):
+            self._check_dirty = True
+        if self._check_dirty:  # at most one small write per plan refresh (SD card)
+            self._check_dirty = False
             self._check_store.async_delay_save(self.check.to_dict, 60)
         self.meter.prune(now)
         past = [p for p in scenarios[SCENARIO_EXPECTED] if p.start < now]

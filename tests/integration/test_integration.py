@@ -591,3 +591,17 @@ async def _setup_entry_only(hass, entry):
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def test_forecast_check_is_saved_while_soc_keeps_changing(hass: HomeAssistant, env, aioclient_mock, freezer,
+                                                                hass_storage) -> None:
+    # 2026-12-14 live: each SOC change (~1/min) re-armed a 10 min delayed save, so it never landed.
+    entry = await _setup(hass, aioclient_mock)
+    key = f"{DOMAIN}.{entry.entry_id}.forecast"
+    for i in range(6):
+        hass.states.async_set("sensor.battery_soc", str(60 + i), {"device_class": "battery"})
+        freezer.tick(dt.timedelta(seconds=20))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert key in hass_storage and hass_storage[key]["data"]["format"] == 2
+    assert hass_storage[key]["data"]["actual"]  # the measured day is in it
