@@ -22,6 +22,11 @@ def test_seen_states():
     s = Seen("light.x")
     assert [s.is_on(x) for x in ("on", "off", "home", "unavailable", "unknown", "3.2", "0")] == \
         [True, False, True, None, None, True, False]
+    rest, g = split_seen("47 W idle, 24/7, supply, 7-21 unless full, seen sensor.v > 100 (unavailable = off)")
+    assert rest == "47 W idle, 24/7, supply, 7-21 unless full" and g == Seen("sensor.v", ">", 100.0, True)
+    assert [g.is_on(x) for x in ("124.4", "unavailable", "unknown")] == [True, False, None]
+    assert parse_load("Inverter", "47 W, 24/7, supply, 7-21 unless full, seen sensor.v > 100, unavailable = off"
+                      ).unless_full is not None
     v = Seen("sensor.v", ">", 100.0)
     assert [v.is_on(x) for x in ("124.4", "0", "unavailable", "abc")] == [True, False, None, None]
 

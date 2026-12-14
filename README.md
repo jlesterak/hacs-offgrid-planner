@@ -46,7 +46,8 @@ This one assumes it isn't.
     unless full`). The planner decides each night of the week in order, before any shedding; a full charge it
     measured earlier today counts even after the SOC has dropped again. It only advises: nothing is switched.
     **Seen**: end a load with `seen <entity>` (`seen binary_sensor.nas_ping`, `seen light.accent`, or a number with
-    a threshold, `seen sensor.inverter_output_voltage > 100`) and the planner counts the hours it really runs each
+    a threshold, `seen sensor.inverter_output_voltage > 100`; add `unavailable = off` when the entity goes unavailable
+    because the load is off, like an inverter's own datalogger) and the planner counts the hours it really runs each
     day. **Load schedule check** compares them with what its schedule gives (normal schedule, no shedding, the
     nights as actually earned) over the last week and lists a problem when a load is more than 30 % off three
     days running. It never changes the plan: fix the hours yourself.

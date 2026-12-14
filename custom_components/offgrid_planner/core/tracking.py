@@ -23,7 +23,8 @@ FIT_DAYS = 14
 FIT_MIN_DAYS = 3
 FURNACE_KEY = "__furnace__"
 
-_SEEN = re.compile(r"[,;]?\s*\bseen\s+([a-z_]+\.[a-z0-9_]+)(?:\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?))?", re.I)
+_SEEN = re.compile(r"[,;]?\s*\bseen\s+([a-z_]+\.[a-z0-9_]+)(?:\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?))?"
+                   r"(\s*[,;(]?\s*unavailable\s*=\s*off\s*\)?)?", re.I)
 ON_STATES = {"on", "home", "open", "playing", "connected", "heat", "heating"}
 OFF_STATES = {"off", "not_home", "closed", "idle", "paused", "standby", "disconnected"}
 
@@ -33,9 +34,13 @@ class Seen:
     entity_id: str
     op: str | None = None
     value: float | None = None
+    # 'unavailable = off': the entity goes unavailable because the load is off (e.g. an inverter's own datalogger)
+    unavailable_off: bool = False
 
     def is_on(self, state: str | None) -> bool | None:
         """On, off, or None when the entity can't tell (unavailable, unknown, unparsable)."""
+        if state == "unavailable" and self.unavailable_off:
+            return False
         if state is None or state in ("unavailable", "unknown", ""):
             return None
         if self.op is not None:
@@ -61,7 +66,8 @@ def split_seen(description: str | None) -> tuple[str, Seen | None]:
     m = _SEEN.search(text)
     if not m:
         return text, None
-    seen = Seen(m.group(1).lower(), m.group(2), float(m.group(3)) if m.group(3) is not None else None)
+    seen = Seen(m.group(1).lower(), m.group(2), float(m.group(3)) if m.group(3) is not None else None,
+                unavailable_off=m.group(4) is not None)
     return (text[:m.start()] + text[m.end():]).strip(" ,;"), seen
 
 
