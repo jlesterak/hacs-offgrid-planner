@@ -58,8 +58,10 @@ This one assumes it isn't.
   cycling loads such as an ice maker). The measured battery-side watts replace the estimate in the Loads item.
   Needs a fast battery power sensor (a shunt at ~1 Hz). By day, add a solar power sensor or learn with
   steady sun; a full battery hides load changes.
-- Battery: 7-day hourly SOC simulation with curtailment when full, then a shed level **per local day**, as late
-  and as small as possible (shedding before the battery's last full charge would only be curtailed), and, if
+- Battery: 7-day hourly SOC simulation with curtailment when full, then a shed level **per charge cycle** (noon to
+  noon, named by the day it starts: this afternoon, tonight and tomorrow morning share one level, so a pre-dawn
+  dip shows up as tonight's shedding, not tomorrow's), as late and as small as possible (shedding before the
+  battery's last full charge would only be curtailed), and, if
   every step on every day isn't enough, the earliest generator start that keeps SOC above the reserve. A bad
   spell on Thursday doesn't make you shed on Monday; the plan is redone every hour.
 
@@ -83,7 +85,9 @@ Status (`ok` / `tilt` / `shed` / `generator`, with an `advice` attribute), lowes
 (expected and bad week, with an hourly `soc_forecast` attribute that isn't recorded), reserve reached
 without action, solar today/tomorrow, tilt gain, shed saving, generator hours / first run / fuel, **Generator first run length** and **Generator energy next 7 days**
 (kWh into the battery; both list every recommended `runs` entry with start, end, hours, kWh and fuel, within
-the generator's allowed hours), **Shed level** (how many shed steps to apply **today**, top first; `by_day` lists every day's level,
+the generator's allowed hours), **Shed level** (how many shed steps to apply in the current cycle, noon to noon, top first; before noon that is the
+cycle that began yesterday; `by_day` lists every cycle's level, **Shed saving** is what the current cycle's steps save
+from now to its end,
 `next_shed` the first later day that needs more, and `generator_also_needed` when every step is not enough),
 binary sensors for tilt/shed/generator, **Aerosol optical depth** and **PM2.5 forecast** for the current hour
 (attributes: 24 h maxima and an hourly `forecast`), **Smoke next 24 h** (PM2.5 forecast to reach 35.5 µg/m³, the

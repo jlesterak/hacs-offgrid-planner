@@ -2,9 +2,12 @@
 
 For each weather scenario (e.g. "expected" and "bad week"):
   1. Tilt: compare daytime-tilted vs flat PV over the next days, net of the jack's energy.
-  2. Shed: a shed level (how many steps, in order) per local day, as late and as small as possible, that
-     keeps SOC above the reserve. Shedding before the battery's last full charge is wasted (curtailed), so a
-     bad spell later in the week does not make today shed. Entities report today's level.
+  2. Shed: a shed level (how many steps, in order) per charge cycle, as late and as small as possible, that
+     keeps SOC above the reserve. A cycle runs noon to noon and is named by the day it starts: the afternoon,
+     the evening and the night before the morning low share one level, so a pre-dawn dip is covered by the
+     evening before instead of piling every step onto the few dark hours after midnight. Shedding before the
+     battery's last full charge is wasted (curtailed), so a bad spell later in the week does not make today
+     shed. Entities report the current cycle's level ("today": before noon, the cycle that began yesterday).
   3. Generator: if applying every step is not enough, simulate generator runs.
 Before shedding, loads marked 'unless full' (e.g. the inverter overnight) get their nights: a night (the evening
 of a day and the morning after) is on only if the battery reaches a full charge that day and the night stays
@@ -60,7 +63,7 @@ class ScenarioPlan:
     shed_level: int | None  # steps applied today (or on the worst day, see report_today); None: generator needed
     step_total: int  # active shed steps available
     shed_steps: list[str]  # labels of those steps (all active steps when the generator is needed)
-    shed_saving_wh_per_day: float
+    shed_saving_wh_per_day: float  # live plans: saved over the rest of the current cycle; trips: per-day average
     step_effects: list[dict]  # per applied step: saved_wh_per_day, also_cuts
     with_plan: SimResult  # the chosen tilt/shed/generator plan
     generator_needed: bool
@@ -70,7 +73,7 @@ class ScenarioPlan:
     pv_w: list[float] = field(default_factory=list)
     load_w: list[float] = field(default_factory=list)  # with the chosen shedding
     load_no_action_w: list[float] = field(default_factory=list)
-    day_levels: list[tuple[dt.date, int]] = field(default_factory=list)  # shed level per local day
+    day_levels: list[tuple[dt.date, int]] = field(default_factory=list)  # shed level per cycle (noon to noon)
     next_shed: dict | None = None  # first later day that needs more shedding: {date, level, steps}
     # With 'unless full' loads, per local day: {date, full, on, full_at, peak_soc, reason}. `on`: those loads run
     # through the night that starts that evening. Empty without such loads.
@@ -101,6 +104,12 @@ class Plan:
 
 
 FULL_SOC = 99.5  # a period ending at or above this counts as a full charge
+CYCLE_START_HOUR = 12  # shed cycles run noon to noon, local time
+
+
+def cycle_day(t: dt.datetime, zone) -> dt.date:
+    """The shed cycle a moment belongs to, named by the local day it starts (noon)."""
+    return (t.astimezone(zone) - dt.timedelta(hours=CYCLE_START_HOUR)).date()
 
 
 def _window(periods: list[WeatherPeriod], now: dt.datetime, hours: int) -> list[WeatherPeriod]:
@@ -164,6 +173,9 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
 
     plan_days = sorted({local_day(p) for p in periods})
     day_i = [plan_days.index(local_day(p)) for p in periods]
+    # Shed levels go per cycle (noon to noon); calendar days stay for full charges and nights.
+    cycle_days = sorted({cycle_day(p.start + dt.timedelta(hours=p.hours / 2), zone) for p in periods})
+    cyc_i = [cycle_days.index(cycle_day(p.start + dt.timedelta(hours=p.hours / 2), zone)) for p in periods]
     by_level: dict[tuple[int, bool], list[float]] = {(0, False): base_load}
 
     def level_series(level: int, limited: bool) -> list[float]:
@@ -184,13 +196,13 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
         return [not (earned[n] if n >= 0 else cfg.prev_night_earned) for n in night_i]
 
     def load_for(levels: list[int], limited: list[bool]) -> list[float]:
-        return [level_series(levels[d], limited[i])[i] for i, d in enumerate(day_i)]
+        return [level_series(levels[c], limited[i])[i] for i, c in enumerate(cyc_i)]
 
     earned = [False] * len(plan_days)
     full_day = [False] * len(plan_days)
     refused = [False] * len(plan_days)  # full, but the night would go below the reserve
     if night_rule:
-        zero = [0] * len(plan_days)
+        zero = [0] * len(cycle_days)
         for d, day in enumerate(plan_days):
             # In order: a night only changes the SOC after its own day's charge, so earlier answers stand.
             res = simulate(periods, soc_now, pv, load_for(zero, mask(earned)), battery, reserve)
@@ -205,20 +217,20 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
             else:
                 refused[d] = True
     limited = mask(earned)
-    base_load = load_for([0] * len(plan_days), limited)  # "no action" = the nights as earned, nothing shed
+    base_load = load_for([0] * len(cycle_days), limited)  # "no action" = the nights as earned, nothing shed
     no_action = simulate(periods, soc_now, flat, base_load, battery, reserve)
 
     def run(levels: list[int]) -> SimResult:
         return simulate(periods, soc_now, pv, load_for(levels, limited), battery, reserve)
 
-    levels = [0] * len(plan_days)
+    levels = [0] * len(cycle_days)
     chosen = run(levels)
     generator_needed = False
     while chosen.min_soc < reserve:
         breach = next((i for i, x in enumerate(chosen.soc) if x < reserve), 0)
         full = max((i for i, x in enumerate(chosen.soc[:breach]) if x >= FULL_SOC), default=-1)
-        first = day_i[full + 1] if full + 1 < len(day_i) else 0
-        raise_day = next((d for d in range(day_i[breach], first - 1, -1) if levels[d] < n), None)
+        first = cyc_i[full + 1] if full + 1 < len(cyc_i) else 0
+        raise_day = next((d for d in range(cyc_i[breach], first - 1, -1) if levels[d] < n), None)
         if raise_day is None:
             generator_needed = True
             break
@@ -226,7 +238,7 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
         chosen = run(levels)
     if not generator_needed:
         # Raising late first can leave a pre-dawn breach day at a high level that the evening before covers.
-        for d in range(len(plan_days) - 1, -1, -1):
+        for d in range(len(cycle_days) - 1, -1, -1):
             while levels[d] > 0:
                 trial = levels[:d] + [levels[d] - 1] + levels[d + 1:]
                 res = run(trial)
@@ -235,23 +247,30 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
                 levels, chosen = trial, res
 
     if generator_needed:
-        levels = [n] * len(plan_days)
+        levels = [n] * len(cycle_days)
         plan_load = load_for(levels, limited)
         chosen = _generator_plan(periods, soc_now, pv, plan_load, battery, reserve, generator)
     else:
         plan_load = load_for(levels, limited)
     today_i = plan_days.index(today) if today in plan_days else 0
-    applied = 0 if not levels else levels[today_i] if cfg.report_today else max(levels, default=0)
+    now_cycle = cycle_day(now, zone)
+    cyc_now = cycle_days.index(now_cycle) if now_cycle in cycle_days else 0
+    applied = 0 if not levels else levels[cyc_now] if cfg.report_today else max(levels, default=0)
     shed_level = None if generator_needed else applied
     next_shed = None
     if cfg.report_today and not generator_needed:
-        later = next((d for d in range(today_i + 1, len(plan_days)) if levels[d] > applied), None)
+        later = next((d for d in range(cyc_now + 1, len(cycle_days)) if levels[d] > applied), None)
         if later is not None:
-            next_shed = {"date": plan_days[later], "level": levels[later],
+            next_shed = {"date": cycle_days[later], "level": levels[later],
                          "steps": [st.label for st in steps[:levels[later]]]}
     horizon_days = max(sum(p.hours for p in periods) / 24, 1 / 24)
-    saving = (sum(w * p.hours for p, w in zip(periods, base_load, strict=True))
-              - sum(w * p.hours for p, w in zip(periods, plan_load, strict=True))) / horizon_days
+    if cfg.report_today:
+        # What the current cycle's steps save from now to its end (noon tomorrow): 0 when nothing is shed.
+        saving = sum((b - s) * p.hours for c, p, b, s in zip(cyc_i, periods, base_load, plan_load, strict=True)
+                     if c == cyc_now)
+    else:
+        saving = (sum(w * p.hours for p, w in zip(periods, base_load, strict=True))
+                  - sum(w * p.hours for p, w in zip(periods, plan_load, strict=True))) / horizon_days
     effects = [{"step": e["step"], "saved_wh_per_day": round(e["saved_wh"] / horizon_days),
                 "also_cuts": e["also_cuts"]} for e in loads.step_effects(periods, applied, limited)]
 
@@ -260,7 +279,7 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
         mids = [(p.start + dt.timedelta(hours=p.hours / 2)).astimezone(zone) for p in periods]
         for d, day in enumerate(plan_days):
             # Earned, and no shed step takes the loads away during the night's hours.
-            kept = [loads.night_rule_on(mids[i], levels[day_i[i]]) for i, n in enumerate(night_i) if n == d]
+            kept = [loads.night_rule_on(mids[i], levels[cyc_i[i]]) for i, n in enumerate(night_i) if n == d]
             night_on = earned[d] and all(k for k in kept if k is not None)
             hit = next((i for i, x in enumerate(chosen.soc) if day_i[i] == d and x >= FULL_SOC), None)
             full_at = None if hit is None else (periods[hit].start + dt.timedelta(hours=periods[hit].hours)
@@ -314,7 +333,7 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
         pv_w=pv,
         load_w=plan_load,
         load_no_action_w=base_load,
-        day_levels=list(zip(plan_days, levels, strict=True)),
+        day_levels=list(zip(cycle_days, levels, strict=True)),
         next_shed=next_shed,
         nights=nights,
         tonight=nights[today_i] if nights and cfg.report_today and plan_days[today_i] == today else None,

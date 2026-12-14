@@ -8,6 +8,7 @@ from core.planner import (
     PlannerConfig,
     Status,
     advice,
+    cycle_day,
     generator_runs,
     level_by_day,
     make_plan,
@@ -376,7 +377,7 @@ def test_per_day_plan_is_minimal():
     level_of = dict(sc.day_levels)
 
     def sim(levels):
-        load = [lm.series([p], levels[(p.start + dt.timedelta(minutes=30)).astimezone(zone).date()])[0]
+        load = [lm.series([p], levels[cycle_day(p.start + dt.timedelta(minutes=30), zone)])[0]
                 for p in periods]
         return simulate(periods, 60, pv, load, BatteryConfig(), 20)
 
@@ -618,7 +619,9 @@ def test_problem_when_a_load_has_watts_but_no_schedule():
 def test_power_level_from_forecast_with_measured_soc_backstop():
     sunny = _night_plan([1.0] * 8, soc=90)
     assert power_level(sunny, sunny, 90, 20)[0] == "surplus"
-    assert [lv for _, lv in level_by_day(sunny, sunny)][:2] == ["surplus", "normal"]
+    by = dict(level_by_day(sunny, sunny))  # before noon the first cycle is yesterday's (it ends at noon)
+    assert min(by) == dt.date(2026, 11, 13)
+    assert [by[dt.date(2026, 11, 14)], by[dt.date(2026, 11, 15)]] == ["surplus", "normal"]
     # The measured SOC overrides a good forecast, and lets go only 5 points higher.
     assert power_level(sunny, sunny, 29, 20)[0] == "conserve"
     assert power_level(sunny, sunny, 24, 20)[0] == "critical"
@@ -658,3 +661,27 @@ def test_scale_step_dims_a_load_last():
     effect = lm.step_effects(day, n)[-1]
     assert effect["step"] == "Indoor lights → 55 %" and effect["saved_wh"] == pytest.approx(135)
     assert effect["also_cuts"] == []
+
+
+
+def test_predawn_dip_is_shed_in_one_cycle_with_the_evening_before():
+    # 2026-12-14: the live plan said "0 today, 9 tomorrow" every afternoon. A pre-dawn dip fell on tomorrow's
+    # calendar day, and the planner raises the latest day first, so it piled steps onto tomorrow (including
+    # tomorrow evening's lights, useless for that dip) and today looked fine. Noon-to-noon cycles put this
+    # evening, tonight and tomorrow morning under one level: the steps show up now, and nothing after.
+    loads = (parse_load("Accent", "60 W, 17-23"), parse_load("Fan a", "40 W, 0-7"),
+             parse_load("Fan b", "40 W, 0-7"), parse_load("Fan c", "40 W, 0-7"))
+    steps = tuple(parse_step(f"{ld.name} → off", f"{ld.name}: off") for ld in loads)
+    lm = LoadModel(BaseLoad(heat_w_per_degc=0, baseline_w=20), loads, steps, tz=TZ)
+    now = dt.datetime(2026, 12, 14, 22, tzinfo=UTC)  # 15:00 in Phoenix
+    start = now - dt.timedelta(hours=now.hour)
+    wx = week(start, *YUMA, sky=0.2, days=1) + week(start + dt.timedelta(days=1), *YUMA, sky=1.0, days=7)
+    cfg = PlannerConfig(reserve_soc=20, tilt=TiltPlan(tilt_deg=0, tz=TZ))
+    sc = make_plan({"expected": wx}, now, 40, *YUMA, ArrayConfig(), BatteryConfig(), lm,
+                   GeneratorConfig(tz=TZ), cfg).scenarios["expected"]
+    levels = dict(sc.day_levels)
+    assert sc.no_action.min_soc < 20 and sc.with_plan.min_soc >= 20
+    assert sc.shed_level == levels[dt.date(2026, 12, 14)] == 3  # was 0 today, 4 (every step) tomorrow
+    assert levels[dt.date(2026, 12, 15)] == 0 and sc.next_shed is None
+    # The saving is this cycle's (tonight's accent lights, two fans till dawn), not a week's average.
+    assert 60 * 6 + 2 * 40 * 7 <= sc.shed_saving_wh_per_day <= 60 * 8 + 2 * 40 * 8
