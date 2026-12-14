@@ -32,6 +32,8 @@ from .const import (
     CONF_GEN_END,
     CONF_GEN_START,
     CONF_GENERATOR,
+    CONF_FURNACE_ENTITY,
+    CONF_FURNACE_W,
     CONF_HEAT_W_PER_DEGC,
     CONF_JACK_WH,
     CONF_PV_POWER,
@@ -68,7 +70,7 @@ from .core import destination as dest
 from .core.battery import BatteryConfig, GeneratorConfig
 from .core.forecastcheck import ForecastCheck, day_net_wh
 from .core.learn import Learner, Mode, Phase, apply_to_description
-from .core.loadcheck import EnergyMeter, LoadCheck, fitted_baseline_w, hour_key, last_night
+from .core.loadcheck import NIGHT_ELEVATION, EnergyMeter, LoadCheck, fitted_baseline_w, hour_key, last_night
 from .core.loads import BaseLoad, Load, LoadModel, ShedStep, parse_load, parse_step
 from .core.planner import (
     FULL_SOC,
@@ -85,6 +87,8 @@ from .core.planner import (
     week_rows,
 )
 from .core.pv import ArrayConfig, TiltPlan
+from .core.solar import position
+from .core.tracking import CHECK_DAYS, FURNACE_KEY, Seen, Tracking, schedule_check
 from .core.weather import (
     AIR_URL,
     ENSEMBLE_URL,
@@ -134,6 +138,9 @@ class PlannerData:
     level_by_day: list[tuple[date, str]] = field(default_factory=list)
     forecast_check: dict[str, Any] = field(default_factory=dict)  # per scenario and lead: daily net Wh, forecast vs measured
     tilt_azimuth: tuple[float, str] = (180.0, "option")  # where the panels face when tilted, and its source
+    schedule_check: list[dict[str, Any]] = field(default_factory=list)  # per seen load: modelled vs actual hours
+    furnace: dict[str, Any] = field(default_factory=dict)  # the furnace fit: W/°C used, fitted, option, days
+    night_profile: list[dict[str, Any]] = field(default_factory=list)  # measured vs modelled W by night hour
 
 
 @dataclass
@@ -225,6 +232,13 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         self._check_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.forecast")
         self.check = ForecastCheck()
         self._check_dirty = False
+        # What actually ran (seen loads, the furnace, night hours), ~14 days; saved by the plan refresh.
+        self._tracking_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.tracking")
+        self.tracking = Tracking()
+        self._seen: dict[str, Seen] = {}  # tracking key → its entity
+        self._seen_unsub: CALLBACK_TYPE | None = None
+        self._heat_fit: float | None = None
+        self._tracking_dirty = False
 
     def opt(self, key: str) -> Any:
         return self.config_entry.options.get(key, self.config_entry.data.get(key, DEFAULTS.get(key)))
@@ -238,6 +252,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                           "ensemble": self._cache.pop("ensemble")}
         self._dest = await self._dest_store.async_load() or {}
         self.check = ForecastCheck.from_dict(await self._check_store.async_load())
+        self.tracking = Tracking.from_dict(await self._tracking_store.async_load())
         meter = await self._meter_store.async_load()
         if meter:
             self.meter.hours = meter.get("hours", {})
@@ -304,7 +319,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         today = dt_util.now().date().isoformat()
         if soc < FULL_SOC or today in self.full_days:
             return False
-        self.full_days = [*self.full_days, today][-3:]
+        self.full_days = [*self.full_days, today][-14:]  # 14: the schedule check looks back a week
         self._shed_store.async_delay_save(self._lists, 60)
         return True
 
@@ -314,6 +329,76 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         # The plan refresh saves it.
         if self.check.note_soc(dt_util.now().date(), soc):
             self._check_dirty = True
+
+    # --- what actually ran (schedule check, furnace fit) ---------------------------------
+
+    @callback
+    def _track_seen(self, loads: list[Load]) -> None:
+        """Follow every seen load's entity and the furnace's; resubscribe when the set changes."""
+        seen = {ld.name: ld.seen for ld in loads if ld.seen is not None and ld.in_use}
+        if furnace := self.opt(CONF_FURNACE_ENTITY):
+            seen[FURNACE_KEY] = Seen(furnace)
+        if seen != self._seen or self._seen_unsub is None:
+            if self._seen_unsub:
+                self._seen_unsub()
+                self._seen_unsub = None
+            self._seen = seen
+            if seen:
+                self._seen_unsub = async_track_state_change_event(
+                    self.hass, sorted({s.entity_id for s in seen.values()}), self._seen_changed)
+        now = dt_util.utcnow()
+        for key, s in self._seen.items():  # a sample per refresh too: a long steady state has no events
+            self._seen_update(key, s, now)
+
+    @callback
+    def _seen_changed(self, event) -> None:
+        now = dt_util.utcnow()
+        for key, s in self._seen.items():
+            if s.entity_id == event.data["entity_id"]:
+                self._seen_update(key, s, now)
+
+    @callback
+    def _seen_update(self, key: str, seen: Seen, now: datetime) -> None:
+        state = self.hass.states.get(seen.entity_id)
+        self.tracking.update(key, now, seen.is_on(state.state if state else None), dt_util.get_default_time_zone())
+        self._tracking_dirty = True
+
+    @callback
+    def async_stop_tracking(self) -> None:
+        if self._seen_unsub:
+            self._seen_unsub()
+            self._seen_unsub = None
+
+    def _what_ran(self, loads: list[Load], load_model, scenario_periods, now: datetime, today: date,
+                  problems: list[str], modelled_w: dict[str, float]) -> tuple[list[dict], list[dict]]:
+        """Bookkeeping per refresh: yesterday's degree-hours, complete night hours, the schedule check."""
+        zone = dt_util.get_default_time_zone()
+        yesterday = today - timedelta(days=1)
+        temps = [p.temp_c for p in scenario_periods if dt_util.as_local(p.start + timedelta(minutes=30)).date()
+                 == yesterday]
+        self.tracking.note_degree_hours(yesterday, temps, load_model.base.heat_balance_c)
+        lat, lon = self.hass.config.latitude, self.hass.config.longitude
+        for key, (wh, covered) in self.meter.hours.items():
+            start = datetime.fromisoformat(key)
+            if covered >= 0.9 * 3600 and key in modelled_w and start + timedelta(hours=1) <= now \
+                    and position(start + timedelta(minutes=30), lat, lon)[0] < NIGHT_ELEVATION:
+                self.tracking.note_night_hour(key, wh * 3600 / covered, modelled_w[key], dt_util.as_local(start).hour)
+        self.tracking.prune(today)
+
+        def earned(d: date) -> bool:
+            return d.isoformat() in self.full_days
+
+        rows = []
+        for ld in loads:
+            if ld.seen is None or not ld.in_use:
+                continue
+            actual = self.tracking.complete_days(ld.name, today, CHECK_DAYS, zone)
+            check = schedule_check(actual, {d: load_model.modelled_hours(ld.name, d, earned) for d, _ in actual})
+            rows.append({"name": ld.name, "entity": ld.seen.entity_id, **(check or {"days": 0})})
+            if check and check["off"]:
+                problems.append(f"Load '{ld.name}' ran {check['actual_h']:g} h/day over the last {check['days']} "
+                                f"days, but its schedule gives {check['modelled_h']:g} h: update its hours.")
+        return rows, self.tracking.night_profile()
 
     # --- measured load (for the model check) -----------------------------------------
 
@@ -543,7 +628,8 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                             site_horizon=self.numbers[NUMBER_SITE_HORIZON])
         load_model = LoadModel(
             BaseLoad(baseline_w=float(self.opt(CONF_BASELINE_W)), fridge_w=float(self.opt(CONF_FRIDGE_W)),
-                     heat_w_per_degc=float(self.opt(CONF_HEAT_W_PER_DEGC))),
+                     heat_w_per_degc=self._heat_fit if self._heat_fit is not None
+                     else float(self.opt(CONF_HEAT_W_PER_DEGC))),
             tuple(loads), tuple(steps), tz=tz)
         generator = (GeneratorConfig(charge_w=float(self.opt(CONF_GEN_CHARGE_W)),
                                      allowed_start_hour=float(self.opt(CONF_GEN_START)),
@@ -628,6 +714,14 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         self._note_soc(soc)
         loads, steps, problems = self._loads()
         now = dt_util.utcnow()
+        today = dt_util.now().date()
+        self._track_seen(loads)
+        fit, fit_days = (self.tracking.furnace_fit(today, float(self.opt(CONF_FURNACE_W)), dt_util.get_default_time_zone())
+                         if self.opt(CONF_FURNACE_ENTITY) else (None, 0))
+        self._heat_fit = fit
+        furnace = {"w_per_degc": fit if fit is not None else float(self.opt(CONF_HEAT_W_PER_DEGC)),
+                   "fitted": fit, "option": float(self.opt(CONF_HEAT_W_PER_DEGC)), "heating_days": fit_days,
+                   "entity": self.opt(CONF_FURNACE_ENTITY), "furnace_w": float(self.opt(CONF_FURNACE_W))}
 
         scenarios = {SCENARIO_EXPECTED: parse_forecast(self._cache["forecast"])}
         ensemble: dict[str, dict[str, float | int]] = {}
@@ -638,7 +732,6 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
 
         array, battery, load_model, generator, cfg = self._configs(loads, steps, tz)
         problems += load_model.problems()
-        today = dt_util.now().date()
         cfg = replace(cfg, full_today=today.isoformat() in self.full_days,
                       prev_night_earned=(today - timedelta(days=1)).isoformat() in self.full_days)
 
@@ -668,6 +761,10 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         if check and check.modelled_wh > 0 and not MODEL_CHECK_OK[0] <= check.ratio <= MODEL_CHECK_OK[1]:
             problems.append(f"Last night's real use was {check.ratio:.2f}× the model ({check.measured_wh:.0f} vs "
                             f"{check.modelled_wh:.0f} Wh): relearn the night loads or refit the baseline.")
+        schedule_rows, night_profile = self._what_ran(loads, load_model, past, now, today, problems, modelled)
+        if self._tracking_dirty:  # at most one small write per plan refresh (SD card)
+            self._tracking_dirty = False
+            self._tracking_store.async_delay_save(self.tracking.to_dict, 60)
         next_day = [p for p in scenarios[SCENARIO_EXPECTED] if now <= p.start < now + timedelta(hours=24)]
 
         models = parse_models(self._cache["models"]) if self._cache.get("models") else {}
@@ -687,4 +784,5 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
                            level=self._level, level_reason=level_reason,
                            level_by_day=level_by_day(expected, planning),
                            forecast_check=self.check.score(today, battery.capacity_wh),
-                           tilt_azimuth=self.tilt_azimuth())
+                           tilt_azimuth=self.tilt_azimuth(),
+                           schedule_check=schedule_rows, furnace=furnace, night_profile=night_profile)

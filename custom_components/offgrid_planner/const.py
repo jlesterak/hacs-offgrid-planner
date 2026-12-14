@@ -23,6 +23,8 @@ CONF_SYSTEM_FACTOR = "system_factor"
 CONF_BASELINE_W = "baseline_w"
 CONF_FRIDGE_W = "fridge_w"
 CONF_HEAT_W_PER_DEGC = "heat_w_per_degc"
+CONF_FURNACE_ENTITY = "furnace_entity"  # optional: on while the furnace runs (the heat node relay); fits the W/°C
+CONF_FURNACE_W = "furnace_w"  # battery-side watts while it runs
 CONF_TILT_DEG = "tilt_deg"
 CONF_TILT_AZIMUTH = "tilt_azimuth"
 CONF_TILT_AZIMUTH_ENTITY = "tilt_azimuth_entity"  # optional: a helper with where the panels face today (°)
@@ -42,6 +44,7 @@ DEFAULTS = {
     CONF_BASELINE_W: 43,
     CONF_FRIDGE_W: 27,
     CONF_HEAT_W_PER_DEGC: 1.3,  # furnace blower, fitted on 2026-09-14/16 nights
+    CONF_FURNACE_W: 94.0,  # measured at the shunt
     CONF_TILT_DEG: 10,
     CONF_TILT_AZIMUTH: 180,
     CONF_TILT_START: 9,

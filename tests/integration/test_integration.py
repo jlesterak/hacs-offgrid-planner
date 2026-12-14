@@ -16,6 +16,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 
 from custom_components.offgrid_planner.const import (
     CONF_BATTERY_POWER,
+    CONF_FURNACE_ENTITY,
     CONF_SOC_ENTITY,
     CONF_TILT_AZIMUTH_ENTITY,
     DEFAULT_LOADS,
@@ -605,3 +606,45 @@ async def test_forecast_check_is_saved_while_soc_keeps_changing(hass: HomeAssist
         await hass.async_block_till_done()
     assert key in hass_storage and hass_storage[key]["data"]["format"] == 2
     assert hass_storage[key]["data"]["actual"]  # the measured day is in it
+
+
+async def test_seen_loads_and_furnace_fit(hass: HomeAssistant, env, aioclient_mock, freezer) -> None:
+    from custom_components.offgrid_planner.core.tracking import FURNACE_KEY
+    hass.states.async_set("binary_sensor.nas_ping", "on")
+    hass.states.async_set("binary_sensor.furnace_relay", "off")
+    _mock_weather(aioclient_mock)
+    entry = MockConfigEntry(domain=DOMAIN, title="Off-Grid Planner",
+                            data={CONF_SOC_ENTITY: "sensor.battery_soc", CONF_FURNACE_ENTITY: "binary_sensor.furnace_relay"})
+    await _setup_entry_only(hass, entry)
+    coordinator = entry.runtime_data
+    coordinator.load_items.append({"uid": "nas-test", "summary": "Test NAS", "status": "needs_action",
+                                   "description": "47 W, 24/7, DC, seen binary_sensor.nas_ping"})
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    # Ten minutes on, then the furnace starts and the NAS goes down: both are counted from their state changes.
+    freezer.tick(dt.timedelta(minutes=10))
+    hass.states.async_set("binary_sensor.furnace_relay", "on")
+    hass.states.async_set("binary_sensor.nas_ping", "off")
+    await hass.async_block_till_done()
+    freezer.tick(dt.timedelta(minutes=5))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    days = coordinator.tracking.on_time
+    assert sum(v[0] for v in days["Test NAS"].values()) == pytest.approx(600, abs=2)
+    assert sum(v[0] for v in days[FURNACE_KEY].values()) == pytest.approx(300, abs=2)
+
+    check = hass.states.get("sensor.off_grid_planner_load_schedule_check")
+    assert check.state == "0"
+    assert check.attributes["loads"] == [{"name": "Test NAS", "entity": "binary_sensor.nas_ping", "days": 0}]
+    assert check.attributes["furnace"]["fitted"] is None and check.attributes["furnace"]["w_per_degc"] == 1.3
+
+    # Three complete heating days at 3 h of 94 W against 288 °C·h each: the fit replaces the 1.3 option.
+    today = dt_util.now().date()
+    for back in (1, 2, 3):
+        day = (today - dt.timedelta(days=back)).isoformat()
+        days[FURNACE_KEY][day] = [3 * 3600.0, 86400.0]
+        coordinator.tracking.degree_h[day] = 288.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    furnace = hass.states.get("sensor.off_grid_planner_load_schedule_check").attributes["furnace"]
+    assert furnace["fitted"] == furnace["w_per_degc"] == round(94 * 3 / 288, 2) and furnace["heating_days"] == 3

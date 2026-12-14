@@ -18,6 +18,8 @@ from .const import (
     CONF_GEN_END,
     CONF_GEN_START,
     CONF_GENERATOR,
+    CONF_FURNACE_ENTITY,
+    CONF_FURNACE_W,
     CONF_HEAT_W_PER_DEGC,
     CONF_JACK_WH,
     CONF_PV_POWER,
@@ -60,6 +62,9 @@ def _schema(current: dict[str, Any]) -> vol.Schema:
         vol.Required(CONF_BASELINE_W, default=d(CONF_BASELINE_W)): _num(0, 5000, 1, "W"),
         vol.Required(CONF_FRIDGE_W, default=d(CONF_FRIDGE_W)): _num(0, 1000, 1, "W"),
         vol.Required(CONF_HEAT_W_PER_DEGC, default=d(CONF_HEAT_W_PER_DEGC)): _num(0, 100, 0.1, "W/°C"),
+        vol.Optional(CONF_FURNACE_ENTITY, description={"suggested_value": current.get(CONF_FURNACE_ENTITY)}):
+            selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor", "switch", "climate"])),
+        vol.Required(CONF_FURNACE_W, default=d(CONF_FURNACE_W)): _num(0, 2000, 1, "W"),
         vol.Required(CONF_TILT_DEG, default=d(CONF_TILT_DEG)): _num(0, 45, 0.5, "°"),
         vol.Required(CONF_TILT_AZIMUTH, default=d(CONF_TILT_AZIMUTH)): _num(0, 359, 1, "°"),
         vol.Optional(CONF_TILT_AZIMUTH_ENTITY, description={"suggested_value": current.get(CONF_TILT_AZIMUTH_ENTITY)}):

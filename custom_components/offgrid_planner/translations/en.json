@@ -14,6 +14,8 @@
           "baseline_w": "Always-on baseline",
           "fridge_w": "Fridge average",
           "heat_w_per_degc": "Heating draw per °C below 15 °C",
+          "furnace_entity": "Furnace running sensor (optional)",
+          "furnace_w": "Furnace watts while running",
           "tilt_deg": "Daytime tilt",
           "tilt_azimuth": "Tilt direction",
           "tilt_azimuth_entity": "Tilt direction helper (optional)",
@@ -31,6 +33,8 @@
           "system_factor": "Measured output ÷ rated output at high sun (0.68 for a flat roof array).",
           "baseline_w": "Average battery draw of everything not on the Loads list, excluding fridge and furnace. The Load model check's button can set it from last night.",
           "heat_w_per_degc": "Furnace blower average watts per °C of outdoor temperature below 15 °C.",
+          "furnace_entity": "On while the furnace runs (e.g. the heat node relay). With it, the W/°C above is fitted from the last 14 days of real runs once 3 heating days are in; until then the number above is used.",
+          "furnace_w": "Battery-side watts while the furnace runs (blower and controls), for the fit.",
           "tilt_deg": "How far the trailer can be tilted by day (0 = never).",
           "tilt_azimuth": "Compass direction the panels face when tilted (180 = south).",
           "tilt_azimuth_entity": "A number helper with where the panels face today when tilted (°, 180 = south), for a trailer that doesn't always park facing the same way. Overrides Tilt direction while it holds 0-360; planned destinations still use Tilt direction.",
@@ -56,6 +60,8 @@
           "baseline_w": "Always-on baseline",
           "fridge_w": "Fridge average",
           "heat_w_per_degc": "Heating draw per °C below 15 °C",
+          "furnace_entity": "Furnace running sensor (optional)",
+          "furnace_w": "Furnace watts while running",
           "tilt_deg": "Daytime tilt",
           "tilt_azimuth": "Tilt direction",
           "tilt_azimuth_entity": "Tilt direction helper (optional)",
@@ -73,6 +79,8 @@
           "system_factor": "Measured output ÷ rated output at high sun (0.68 for a flat roof array).",
           "baseline_w": "Average battery draw of everything not on the Loads list, excluding fridge and furnace. The Load model check's button can set it from last night.",
           "heat_w_per_degc": "Furnace blower average watts per °C of outdoor temperature below 15 °C.",
+          "furnace_entity": "On while the furnace runs (e.g. the heat node relay). With it, the W/°C above is fitted from the last 14 days of real runs once 3 heating days are in; until then the number above is used.",
+          "furnace_w": "Battery-side watts while the furnace runs (blower and controls), for the fit.",
           "tilt_deg": "How far the trailer can be tilted by day (0 = never).",
           "tilt_azimuth": "Compass direction the panels face when tilted (180 = south).",
           "tilt_azimuth_entity": "A number helper with where the panels face today when tilted (°, 180 = south), for a trailer that doesn't always park facing the same way. Overrides Tilt direction while it holds 0-360; planned destinations still use Tilt direction.",
@@ -139,6 +147,9 @@
       },
       "forecast_check": {
         "name": "Forecast check"
+      },
+      "load_schedule_check": {
+        "name": "Load schedule check"
       },
       "learning": {
         "name": "Learning",

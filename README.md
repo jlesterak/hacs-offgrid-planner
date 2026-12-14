@@ -30,7 +30,9 @@ This one assumes it isn't.
     data unless you've moved more than 5 km.
 - PV: plane-of-array irradiance for flat or tilted panels, a measured low-sun factor for flat roof arrays,
   a per-site horizon factor (open desert < 1 < trees/canyon), temperature derating.
-- Loads: an always-on base (baseline, fridge, heating vs outdoor temperature) plus two editable to-do lists
+- Loads: an always-on base (baseline, fridge, heating vs outdoor temperature; with a **furnace running sensor** set,
+  the heating W/°C is fitted from the last 14 days of real runs × the furnace's watts against the degree-hours
+  below 15 °C, once 3 heating days are in) plus two editable to-do lists
   the integration creates (seeded with examples); the plan updates immediately on any edit.
   - **Loads**: what runs and when. `40 W, 24/7, needs inverter` · `1200 W, 0.3 h/day in 7-10` ·
     `60 W, 8-17 weekdays, 10-22 weekends` · `35 W idle, 24/7, supply` (the inverter: loads that need it only run
@@ -43,6 +45,11 @@ This one assumes it isn't.
     the morning after, provided the night stays above the reserve. Works on any load (`NAS: 40 W, 24/7, 18-22
     unless full`). The planner decides each night of the week in order, before any shedding; a full charge it
     measured earlier today counts even after the SOC has dropped again. It only advises: nothing is switched.
+    **Seen**: end a load with `seen <entity>` (`seen binary_sensor.nas_ping`, `seen light.accent`, or a number with
+    a threshold, `seen sensor.inverter_output_voltage > 100`) and the planner counts the hours it really runs each
+    day. **Load schedule check** compares them with what its schedule gives (normal schedule, no shedding, the
+    nights as actually earned) over the last week and lists a problem when a load is more than 30 % off three
+    days running. It never changes the plan: fix the hours yourself.
   - **Shed steps**: ordered cutbacks, top first, drag to reorder. Each step cuts one load to a schedule:
     `NAS: 18-22`, `Starlink + router: 8-17 weekdays, off weekends`, `Inverter: off`. Steps apply cumulatively;
     the most restrictive schedule for a load wins, and cutting the inverter also stops the AC loads that need
@@ -107,6 +114,8 @@ or underestimated; well below 1 means estimates are too high. Its attributes lis
 (baseline, fridge, furnace averaged over the next 24 h, essential loads) and `baseline_fit_w`, the baseline that
 would have matched last night; the **Set baseline from last night** button saves it (available once a night has
 been measured). Pick a typical night: anything else the model got wrong that night lands in the baseline too.
+`night_profile` lists measured vs modelled watts by hour of night, averaged over the last 14 nights, to show which
+hours the model gets wrong.
 
 **Forecast** (`weather.off_grid_planner_forecast`): a standard weather entity served from the cached hourly
 forecast: temperature, dew point, humidity, cloud cover, precipitation and its probability, wind, gusts and

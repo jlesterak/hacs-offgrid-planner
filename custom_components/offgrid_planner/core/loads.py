@@ -14,6 +14,9 @@ Loads (one to-do item each; the description holds the numbers):
     "35 W idle, 24/7, supply, 7-21 unless full"   outside 07–21 only on a night after a full charge: the
                                                    evening of a day the battery reached 100 % and the
                                                    morning after (the planner decides which nights)
+    "61 W, 7-21, seen binary_sensor.laptop"        an entity that shows when it really runs ('seen
+                                                   sensor.inverter_v > 100' for a number): only checked
+                                                   against the schedule, never changes the plan
 A checked-off load is not in use at all.
 
 Shed steps (ordered, top first; one to-do item each). Each step cuts one load down to a schedule:
@@ -31,6 +34,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
+from .tracking import Seen, split_seen
 from .weather import WeatherPeriod
 
 DAY_WORDS = {"daily": "daily", "every day": "daily", "weekdays": "weekdays", "weekday": "weekdays",
@@ -152,6 +156,7 @@ class Load:
     # '7-21 unless full': on a night that follows no full charge the load is also held to this schedule.
     unless_full: Schedule | None = None
     schedule_given: bool = True  # False: watts only, no hours or schedule, so it counts as 24/7
+    seen: Seen | None = None  # an entity that shows when it actually runs (for the schedule check only)
 
     def describe(self) -> str:
         when = self.schedule.describe()
@@ -356,6 +361,31 @@ class LoadModel:
             total += w / ld.every_days
         return total, running
 
+    def modelled_hours(self, name: str, day: dt.date, earned) -> float:
+        """Hours a load runs on a local day under its normal schedule (no shedding), in 15-minute steps.
+        A duty load ('2 h in 12-17') counts its duty share. earned(date): the night that began that evening
+        followed a full charge (for 'unless full' loads)."""
+        ld = self._load(name)
+        if ld is None or not ld.in_use:
+            return 0.0
+        zone = ZoneInfo(self.tz)
+        supply = self.supply()
+        start = dt.datetime.combine(day, dt.time(), zone)
+        total = 0.0
+        t = start
+        while t.astimezone(zone).date() == day:
+            local = (t + dt.timedelta(minutes=7.5)).astimezone(zone)
+            limited = not earned((local - dt.timedelta(hours=12)).date())
+            supply_on = supply is None or self._on(supply, local, {}, True, limited)
+            if self._on(ld, local, {}, supply_on, limited):
+                share = 1.0
+                if ld.hours_per_day is not None and not ld.supply:
+                    sched_h = ld.schedule.hours_on(local)
+                    share = min(1.0, ld.hours_per_day / sched_h) if sched_h > 0 else 0.0
+                total += 0.25 * share / ld.every_days
+            t += dt.timedelta(minutes=15)
+        return round(total, 2)
+
     def series(self, periods: list[WeatherPeriod], shed_level: int = 0,
                limited: list[bool] | None = None) -> list[float]:
         zone = ZoneInfo(self.tz)
@@ -461,7 +491,7 @@ def _every_days(text: str) -> float:
 
 def parse_load(summary: str, description: str | None, completed: bool = False) -> Load | None:
     """Parse one Loads item. Returns None when no wattage is given."""
-    text = description or ""
+    text, seen = split_seen(description)
     w = _W.search(text)
     if not w:
         return None
@@ -500,6 +530,7 @@ def parse_load(summary: str, description: str | None, completed: bool = False) -
         battery_side=bool(re.search(r"\bmeasured\b", low)),
         every_days=_every_days(re.sub(r"\(.*?\)", "", low)),  # notes in brackets don't count
         unless_full=unless_full,
+        seen=seen,
     )
 
 

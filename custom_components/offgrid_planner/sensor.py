@@ -130,10 +130,11 @@ SENSORS: tuple[PlannerSensorDescription, ...] = (
         key="load_model_check", state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=2,
         value=lambda d: round(d.load_check.ratio, 2) if d.load_check else None,
         attrs=lambda d: {"baseline_w": d.baseline_w, "always_on": d.always_on} | (
+            {"night_profile": d.night_profile} | (
             {"measured_wh": d.load_check.measured_wh, "modelled_wh": d.load_check.modelled_wh,
              "hours": d.load_check.hours, "night_start": d.load_check.night_start,
              "night_end": d.load_check.night_end, "baseline_fit_w": d.baseline_fit_w} if d.load_check else
-            {"note": "Needs a battery power sensor and one night of data."})),
+            {"note": "Needs a battery power sensor and one night of data."}))),
     PlannerSensorDescription(
         key="pv_tomorrow", native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
         device_class=SensorDeviceClass.ENERGY, suggested_display_precision=0,
@@ -197,6 +198,13 @@ SENSORS: tuple[PlannerSensorDescription, ...] = (
                          "note": "bias_wh/mae_wh: forecast − measured net energy per day (solar − load, no "
                                  "shedding; measured = SOC change × capacity); below: share of days that came "
                                  "out worse than forecast"}),
+    PlannerSensorDescription(
+        # Loads that name an entity ('seen …'): modelled vs actual hours a day. State: how many are off schedule.
+        key="load_schedule_check", entity_category=EntityCategory.DIAGNOSTIC,
+        value=lambda d: sum(1 for r in d.schedule_check if r.get("off")),
+        attrs=lambda d: {"loads": d.schedule_check, "furnace": d.furnace,
+                         "note": "Hours a day over the last complete days (7 at most) next to what the normal "
+                                 "schedule gives, no shedding; off = more than 30 % apart 3 days running"}),
     PlannerSensorDescription(
         key="weather_updated", device_class=SensorDeviceClass.TIMESTAMP, entity_category=EntityCategory.DIAGNOSTIC,
         value=lambda d: d.weather_fetched),
