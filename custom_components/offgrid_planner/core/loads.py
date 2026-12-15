@@ -370,10 +370,11 @@ class LoadModel:
             return 0.0
         zone = ZoneInfo(self.tz)
         supply = self.supply()
-        start = dt.datetime.combine(day, dt.time(), zone)
+        # Step in real time (UTC), so a 23 h or 25 h DST day counts its real length.
+        t = dt.datetime.combine(day, dt.time(), zone).astimezone(dt.UTC)
+        end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), zone).astimezone(dt.UTC)
         total = 0.0
-        t = start
-        while t.astimezone(zone).date() == day:
+        while t < end:
             local = (t + dt.timedelta(minutes=7.5)).astimezone(zone)
             limited = not earned((local - dt.timedelta(hours=12)).date())
             supply_on = supply is None or self._on(supply, local, {}, True, limited)

@@ -110,3 +110,10 @@ def test_modelled_hours_follow_the_schedule_supply_and_nights():
     assert lm.modelled_hours("Ice maker", day, never) == 0.0
     # Only last night earned: 00:00-07:00 on, then 7-21, evening not earned.
     assert lm.modelled_hours("NAS", day, lambda d: d == day - dt.timedelta(days=1)) == 21.0
+
+
+def test_modelled_hours_on_dst_days():
+    lm = LoadModel(BaseLoad(), (parse_load("Fridge2", "40 W, 24/7, DC"),), (), tz="America/Denver")
+    never = lambda d: False  # noqa: E731
+    assert lm.modelled_hours("Fridge2", dt.date(2026, 3, 8), never) == 23.0
+    assert lm.modelled_hours("Fridge2", dt.date(2026, 11, 1), never) == 25.0
