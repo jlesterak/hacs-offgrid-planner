@@ -2,12 +2,12 @@
 
 For each weather scenario (e.g. "expected" and "bad week"):
   1. Tilt: compare daytime-tilted vs flat PV over the next days, net of the jack's energy.
-  2. Shed: a shed level (how many steps, in order) per charge cycle, as late and as small as possible, that
+  2. Shed: a shed level (how many steps, in order) per charge cycle, as small as possible, that
      keeps SOC above the reserve. A cycle runs noon to noon and is named by the day it starts: the afternoon,
      the evening and the night before the morning low share one level, so a pre-dawn dip is covered by the
      evening before instead of piling every step onto the few dark hours after midnight. Shedding before the
      battery's last full charge is wasted (curtailed), so a bad spell later in the week does not make today
-     shed. Entities report the current cycle's level ("today": before noon, the cycle that began yesterday).
+     shed; after it, the steps spread evenly over the cycles up to the shortfall. Entities report the current cycle's level ("today": before noon, the cycle that began yesterday).
   3. Generator: if applying every step is not enough, simulate generator runs.
 Before shedding, loads marked 'unless full' (e.g. the inverter overnight) get their nights: a night (the evening
 of a day and the morning after) is on only if the battery reaches a full charge that day and the night stays
@@ -230,7 +230,11 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
         breach = next((i for i, x in enumerate(chosen.soc) if x < reserve), 0)
         full = max((i for i, x in enumerate(chosen.soc[:breach]) if x >= FULL_SOC), default=-1)
         first = cyc_i[full + 1] if full + 1 < len(cyc_i) else 0
-        raise_day = next((d for d in range(cyc_i[breach], first - 1, -1) if levels[d] < n), None)
+        # Spread over the cycles since the last full charge: the lowest level first, the latest on a tie.
+        # Raising only the latest cycle piled every step onto tomorrow and left tonight at 0, and the hourly
+        # replan flipped tonight between 0 and 8 (2026-12-15). Before the last full charge nothing is shed.
+        open_days = [d for d in range(cyc_i[breach], first - 1, -1) if levels[d] < n]
+        raise_day = min(open_days, key=lambda d: (levels[d], -d)) if open_days else None
         if raise_day is None:
             generator_needed = True
             break

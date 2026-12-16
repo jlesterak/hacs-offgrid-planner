@@ -359,8 +359,10 @@ def test_shedding_waits_until_after_the_last_full_charge():
     levels = dict(sc.day_levels)
     assert sc.status != Status.GENERATOR
     assert sc.shed_level == 0 and sc.status in (Status.OK, Status.TILT)
-    assert sc.next_shed and sc.next_shed["date"] >= min(levels) + dt.timedelta(days=2)
-    assert levels[min(levels) + dt.timedelta(days=1)] == 0
+    # Today's cycle fills the battery: nothing shed in it. Later cycles that don't quite fill (peak ~96 %) are
+    # one stretch, so since 0.14.1 the steps spread over them instead of waiting for the dark days.
+    assert levels[min(levels)] == 0
+    assert sc.next_shed and sc.next_shed["date"] > min(levels)
     assert sc.with_plan.min_soc >= 20
     assert "No shedding needed today" in advice(sc) or "From " in advice(sc)
 
@@ -685,3 +687,23 @@ def test_predawn_dip_is_shed_in_one_cycle_with_the_evening_before():
     assert levels[dt.date(2026, 12, 15)] == 0 and sc.next_shed is None
     # The saving is this cycle's (tonight's accent lights, two fans till dawn), not a week's average.
     assert 60 * 6 + 2 * 40 * 7 <= sc.shed_saving_wh_per_day <= 60 * 8 + 2 * 40 * 8
+
+
+def test_shed_spreads_over_cycles_without_a_full_charge_between():
+    # 2026-12-15: the live plan flipped tonight between 0 and 8 every hour while tomorrow stayed at 10. Raising
+    # the latest cycle first piled the steps onto tomorrow, and the accent and outdoor lights came on tonight.
+    # With no full charge before the breach, tonight's saving counts as much as tomorrow's: spread the steps.
+    loads = tuple(parse_load(f"L{i}", "15 W, 6-23") for i in range(6))
+    steps = tuple(parse_step(f"{ld.name} → off", f"{ld.name}: off") for ld in loads)
+    lm = LoadModel(BaseLoad(heat_w_per_degc=0, baseline_w=20), loads, steps, tz=TZ)
+    now = dt.datetime(2026, 12, 15, 2, tzinfo=UTC)  # 19:00 in Phoenix
+    start = dt.datetime(2026, 12, 14, 7, tzinfo=UTC)
+    wx = (week(start, *YUMA, sky=0.5, days=1) + week(start + dt.timedelta(days=1), *YUMA, sky=0.3, days=2)
+          + week(start + dt.timedelta(days=3), *YUMA, sky=1.0, days=6))
+    cfg = PlannerConfig(reserve_soc=20, tilt=TiltPlan(tilt_deg=0, tz=TZ))
+    sc = make_plan({"expected": wx}, now, 70, *YUMA, ArrayConfig(), BatteryConfig(), lm,
+                   GeneratorConfig(tz=TZ), cfg).scenarios["expected"]
+    first = [lv for _, lv in sc.day_levels[:3]]  # tonight, tomorrow, the day after: no full charge between
+    assert sc.with_plan.min_soc >= 20
+    assert sc.shed_level > 0  # was 0 tonight, 3 tomorrow, 6 the day after
+    assert min(first) > 0 and max(first) - min(first) <= 1

@@ -70,8 +70,9 @@ This one assumes it isn't.
   steady sun; a full battery hides load changes.
 - Battery: 7-day hourly SOC simulation with curtailment when full, then a shed level **per charge cycle** (noon to
   noon, named by the day it starts: this afternoon, tonight and tomorrow morning share one level, so a pre-dawn
-  dip shows up as tonight's shedding, not tomorrow's), as late and as small as possible (shedding before the
-  battery's last full charge would only be curtailed), and, if
+  dip shows up as tonight's shedding, not tomorrow's), as small as possible and never before the battery's last
+  full charge (it would only be curtailed); between that charge and the shortfall the steps are spread evenly over
+  the cycles, so tonight sheds a few steps rather than tomorrow taking them all, and, if
   every step on every day isn't enough, the earliest generator start that keeps SOC above the reserve. A bad
   spell on Thursday doesn't make you shed on Monday; the plan is redone every hour.
 
