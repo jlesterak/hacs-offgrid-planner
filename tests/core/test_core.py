@@ -376,17 +376,20 @@ def test_per_day_plan_is_minimal():
     zone = zoneinfo.ZoneInfo(TZ)
     periods = [p for p in wx if p.start + dt.timedelta(hours=p.hours) > now][:cfg.horizon_hours]
     pv = sc.pv_w
-    level_of = dict(sc.day_levels)
+    applied = {day: st for (day, _), st in zip(sc.day_levels, sc.day_applied, strict=True)}
 
-    def sim(levels):
-        load = [lm.series([p], levels[cycle_day(p.start + dt.timedelta(minutes=30), zone)])[0]
+    def sim(sets):
+        load = [lm.series([p], sets[cycle_day(p.start + dt.timedelta(minutes=30), zone)])[0]
                 for p in periods]
         return simulate(periods, 60, pv, load, BatteryConfig(), 20)
 
-    assert sim(level_of).min_soc >= 20
-    for day, lv in level_of.items():
-        if lv:
-            assert sim({**level_of, day: lv - 1}).min_soc < 20, day
+    base = sim(applied)
+    assert base.min_soc >= 20
+    # No applied step can be put back on any day, unless a deeper step cuts the same load anyway.
+    for day, st in applied.items():
+        for i in st:
+            res = sim({**applied, day: st - {i}})
+            assert res.min_soc < 20 or res.soc == base.soc, (day, i)
 
 
 def test_plan_dark_week_needs_generator():
@@ -730,21 +733,22 @@ def test_held_level_is_not_lowered_within_its_cycle():
     # 2026-12-16: hourly replans moved today's level 7 -> 0 -> 7 and the lights followed. 0.15.0 holds it.
     raw_plan, today = _spread_case()
     raw = raw_plan.scenarios["expected"]
-    plan, _ = _spread_case(held=(today, raw.shed_level + 2))
+    plan, _ = _spread_case(held=(today, frozenset(range(raw.shed_level + 2))))
     sc = plan.scenarios["expected"]
     assert sc.shed_level == raw.shed_level + 2
     assert sc.with_plan.min_soc >= 20
     later, raw_later = [lv for _, lv in sc.day_levels[1:]], [lv for _, lv in raw.day_levels[1:]]
     assert all(a <= b for a, b in zip(later, raw_later, strict=True))  # today's extra saving can only help later
     # A level held for another cycle (yesterday's) does not carry over: it drops at noon.
-    old, _ = _spread_case(held=(today - dt.timedelta(days=1), raw.shed_level + 2))
+    old, _ = _spread_case(held=(today - dt.timedelta(days=1), frozenset(range(raw.shed_level + 2))))
     assert old.scenarios["expected"].shed_level == raw.shed_level
 
 
 def test_hold_applies_to_the_planning_scenario_only():
     raw_plan, today = _spread_case()
     raw = raw_plan.scenarios["expected"].shed_level
-    plan, _ = _spread_case(held=(today, raw + 2), scenarios=("expected", "bad_week"), planning="bad_week")
+    plan, _ = _spread_case(held=(today, frozenset(range(raw + 2))), scenarios=("expected", "bad_week"),
+                           planning="bad_week")
     assert plan.scenarios["bad_week"].shed_level == raw + 2
     assert plan.scenarios["expected"].shed_level == raw
 
@@ -759,3 +763,28 @@ def test_unless_full_clause_reports_what_it_cannot_use(text, flagged):
     ld = parse_load("NAS", text)
     lm = LoadModel(BaseLoad(), (ld,), (), tz=TZ)
     assert any("unless full" in p for p in lm.problems()) == flagged
+
+
+def _put_back_case(held=None):
+    """A big late step (300 W) that frees far more than the cheap 8 W step above it uses."""
+    import zoneinfo
+
+    loads = (parse_load("Cheap", "8 W, 6-23"), parse_load("Big", "300 W, 8-20"))
+    steps = tuple(parse_step(f"{ld.name} → off", f"{ld.name}: off") for ld in loads)
+    lm = LoadModel(BaseLoad(heat_w_per_degc=0, baseline_w=20), loads, steps, tz=TZ)
+    now = dt.datetime(2026, 12, 15, 2, tzinfo=UTC)
+    wx = week(dt.datetime(2026, 12, 14, 7, tzinfo=UTC), *YUMA, sky=0.5, days=9)
+    cfg = PlannerConfig(reserve_soc=20, tilt=TiltPlan(tilt_deg=0, tz=TZ), held=held)
+    plan = make_plan({"expected": wx}, now, 40, *YUMA, ArrayConfig(), BatteryConfig(), lm,
+                     GeneratorConfig(tz=TZ), cfg)
+    return plan.scenarios["expected"], cycle_day(now, zoneinfo.ZoneInfo(TZ))
+
+
+def test_put_back_returns_a_cheap_step_the_deep_one_covers():
+    # 2026-12-17: needing 'inverter off' also cut the 8 W accent lights above it, though it freed 1.3 kWh/day.
+    sc, today = _put_back_case()
+    assert sc.shed_steps == ["Big → off"] and sc.restored == ["Cheap → off"]
+    assert sc.shed_level == 1 and sc.with_plan.min_soc >= 20
+    # A step held from earlier in the cycle stays applied: no flip back on within the cycle.
+    held, _ = _put_back_case(held=(today, frozenset({0, 1})))
+    assert held.shed_steps == ["Cheap → off", "Big → off"] and held.restored == []

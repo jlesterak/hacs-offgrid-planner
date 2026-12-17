@@ -56,7 +56,9 @@ This one assumes it isn't.
     day. **Load schedule check** compares them with what its schedule gives (normal schedule, no shedding, the
     nights as actually earned) over the last week and lists a problem when a load is more than 30 % off three
     days running. It never changes the plan: fix the hours yourself.
-  - **Shed steps**: ordered cutbacks, top first, drag to reorder. Each step cuts one load to a schedule:
+  - **Shed steps**: ordered cutbacks, top first, drag to reorder. The order is your priority: put loads that
+    use a lot and that you can live without at the top, and cheap ones you'd rather keep (an 8 W light) near the
+    bottom; a load that must never be cut gets no step. Each step cuts one load to a schedule:
     `NAS: 18-22`, `Starlink + router: 8-17 weekdays, off weekends`, `Inverter: off`. Steps apply cumulatively;
     the most restrictive schedule for a load wins, and cutting the inverter also stops the AC loads that need
     it (the advice lists what else each step cuts and how much it saves).
@@ -80,6 +82,10 @@ This one assumes it isn't.
   the cycles, so tonight sheds a few steps rather than tomorrow taking them all, and, if
   every step on every day isn't enough, the earliest generator start that keeps SOC above the reserve. A bad
   spell on Thursday doesn't make you shed on Monday; the plan is redone every hour.
+  Steps are taken top first, but then each step above a cycle's deepest one is **put back** if the week still
+  keeps the reserve without it (last-resort ones first): when `Inverter: off` is needed it often frees enough for
+  the lights above it. Within a cycle a step, once published, stays applied until noon (no flip-flopping on
+  forecast noise); a step that changes nothing because a deeper one cuts the same load stays listed.
 
 ## Entities
 
@@ -101,8 +107,9 @@ Status (`ok` / `tilt` / `shed` / `generator`, with an `advice` attribute), lowes
 (expected and bad week, with an hourly `soc_forecast` attribute that isn't recorded), reserve reached
 without action, solar today/tomorrow, tilt gain (`tilt_direction`, `tilt_direction_from`), shed saving, generator hours / first run / fuel, **Generator first run length** and **Generator energy next 7 days**
 (kWh into the battery; both list every recommended `runs` entry with start, end, hours, kWh and fuel, within
-the generator's allowed hours), **Shed level** (how many shed steps to apply in the current cycle, noon to noon, top first; before noon that is the
-cycle that began yesterday; `by_day` lists every cycle's level, **Shed saving** is what the current cycle's steps save
+the generator's allowed hours), **Shed level** (how many shed steps apply in the current cycle, noon to noon; `steps`
+names them and `restored` the ones above the deepest that were put back; before noon that is the
+cycle that began yesterday; `by_day` lists every cycle's count, **Shed saving** is what the current cycle's steps save
 from now to its end,
 `next_shed` the first later day that needs more, and `generator_also_needed` when every step is not enough),
 binary sensors for tilt/shed/generator, **Forecast check** (diagnostic: each day after noon the plan's net energy for the next days, solar − load with no

@@ -648,3 +648,21 @@ async def test_seen_loads_and_furnace_fit(hass: HomeAssistant, env, aioclient_mo
     await hass.async_block_till_done()
     furnace = hass.states.get("sensor.off_grid_planner_load_schedule_check").attributes["furnace"]
     assert furnace["fitted"] == furnace["w_per_degc"] == round(94 * 3 / 288, 2) and furnace["heating_days"] == 3
+
+
+async def test_hold_stored_by_0_15_still_holds(hass: HomeAssistant, env, aioclient_mock) -> None:
+    # 0.15 stored the hold as a level (first N steps); 0.16 stores step indices (put-back can skip some).
+    from custom_components.offgrid_planner.core.planner import cycle_day
+
+    hass.states.async_set("sensor.battery_soc", "90", {"device_class": "battery"})
+    entry = await _setup(hass, aioclient_mock)
+    coordinator = entry.runtime_data
+    every = hass.states.get("sensor.off_grid_planner_shed_level").attributes["of"]
+    assert int(hass.states.get("sensor.off_grid_planner_shed_level").state) < every
+    cycle = cycle_day(dt_util.now(), dt_util.get_default_time_zone()).isoformat()
+    coordinator.held = {"cycle": cycle, "level": every}
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.off_grid_planner_shed_level")
+    assert int(state.state) == every and state.attributes["restored"] == []
+    assert coordinator.held == {"cycle": cycle, "steps": list(range(every))}

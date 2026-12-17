@@ -741,8 +741,12 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         array, battery, load_model, generator, cfg = self._configs(loads, steps, tz)
         problems += load_model.problems()
         now_cycle = cycle_day(now, dt_util.get_time_zone(tz))
-        held = ((now_cycle, int(self.held["level"]))
-                if self.held.get("cycle") == now_cycle.isoformat() and "level" in self.held else None)
+        held = None
+        if self.held.get("cycle") == now_cycle.isoformat():
+            if "steps" in self.held:
+                held = (now_cycle, frozenset(int(i) for i in self.held["steps"]))
+            elif "level" in self.held:  # stored by 0.15: the first N steps
+                held = (now_cycle, frozenset(range(int(self.held["level"]))))
         cfg = replace(cfg, full_today=today.isoformat() in self.full_days,
                       prev_night_earned=(today - timedelta(days=1)).isoformat() in self.full_days, held=held)
 
@@ -754,7 +758,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         daily = {name: daily_summary(sc, tz) for name, sc in plan.scenarios.items()}
         expected, planning = plan.scenarios[SCENARIO_EXPECTED], plan.scenarios[plan.planning_scenario]
         if planning.shed_level is not None:
-            new_held = {"cycle": now_cycle.isoformat(), "level": planning.shed_level}
+            new_held = {"cycle": now_cycle.isoformat(), "steps": sorted(planning.shed_indices)}
             if new_held != self.held:
                 self.held = new_held
                 self._shed_store.async_delay_save(self._lists, 60)

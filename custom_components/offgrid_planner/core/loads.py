@@ -37,6 +37,10 @@ from zoneinfo import ZoneInfo
 from .tracking import Seen, split_seen
 from .weather import WeatherPeriod
 
+# A shed state: an int applies the first N active steps; a set holds the applied steps' indices (0-based), for
+# plans that gave earlier steps back.
+Applied = int | frozenset[int]
+
 DAY_WORDS = {"daily": "daily", "every day": "daily", "weekdays": "weekdays", "weekday": "weekdays",
              "weekends": "weekends", "weekend": "weekends"}
 
@@ -304,10 +308,21 @@ class LoadModel:
                 out.append(st)
         return out
 
-    def _limits(self, level: int) -> dict[str, list[Schedule | float]]:
+    def applied_steps(self, applied: Applied) -> list[ShedStep]:
+        """The active steps a shed state applies: an int is the first N, a set holds step indices (0-based)."""
+        steps = self.active_steps()
+        if isinstance(applied, int):
+            return steps[:applied]
+        return [st for i, st in enumerate(steps) if i in applied]
+
+    def _limits(self, applied: Applied) -> dict[str, list[Schedule | float]]:
         """Load name → the applied steps' schedules, and scales (floats) for '55 %' steps."""
+        return self._limits_of(self.applied_steps(applied))
+
+    @staticmethod
+    def _limits_of(steps: list[ShedStep]) -> dict[str, list[Schedule | float]]:
         limits: dict[str, list[Schedule | float]] = {}
-        for st in self.active_steps()[:level]:
+        for st in steps:
             limits.setdefault(st.load_name.casefold(), []).append(st.schedule if st.scale is None else st.scale)
         return limits
 
@@ -315,7 +330,7 @@ class LoadModel:
     def has_night_rule(self) -> bool:
         return any(ld.in_use and ld.unless_full is not None for ld in self.loads)
 
-    def night_rule_on(self, local: dt.datetime, level: int = 0) -> bool | None:
+    def night_rule_on(self, local: dt.datetime, level: Applied = 0) -> bool | None:
         """Whether the 'unless full' loads run at this time on an earned night with `level` steps applied.
         None when the rule makes no difference at this time (inside their 'unless full' hours)."""
         ruled = [ld for ld in self.loads if ld.in_use and ld.unless_full is not None
@@ -335,7 +350,7 @@ class LoadModel:
             return False
         return supply_on or not ld.needs_inverter or ld.supply
 
-    def power_w(self, local: dt.datetime, temp_c: float, level: int = 0,
+    def power_w(self, local: dt.datetime, temp_c: float, level: Applied = 0,
                 limits: dict[str, list[Schedule | float]] | None = None,
                 limited: bool = False) -> tuple[float, set[str]]:
         """Battery-side power at a local time with the first `level` steps applied, and the loads running.
@@ -389,7 +404,7 @@ class LoadModel:
             t += dt.timedelta(minutes=15)
         return round(total, 2)
 
-    def series(self, periods: list[WeatherPeriod], shed_level: int = 0,
+    def series(self, periods: list[WeatherPeriod], shed_level: Applied = 0,
                limited: list[bool] | None = None) -> list[float]:
         zone = ZoneInfo(self.tz)
         limits = self._limits(shed_level)
@@ -410,16 +425,17 @@ class LoadModel:
                  for ld in self.loads if ld.essential and ld.in_use]
         return rows
 
-    def step_effects(self, periods: list[WeatherPeriod], level: int, limited: list[bool] | None = None) -> list[dict]:
-        """For each of the first `level` steps: energy saved over the periods and other loads it also cuts."""
+    def step_effects(self, periods: list[WeatherPeriod], level: Applied,
+                     limited: list[bool] | None = None) -> list[dict]:
+        """For each applied step, in list order: energy saved over the periods and other loads it also cuts."""
         zone = ZoneInfo(self.tz)
-        steps = self.active_steps()[:level]
+        steps = self.applied_steps(level)
         limited = limited or [False] * len(periods)
         locals_ = [((p.start + dt.timedelta(hours=p.hours / 2)).astimezone(zone), p) for p in periods]
         prev = [self.power_w(t, p.temp_c, limits={}, limited=lim) for (t, p), lim in zip(locals_, limited, strict=True)]
         out = []
         for i, st in enumerate(steps, start=1):
-            limits = self._limits(i)
+            limits = self._limits_of(steps[:i])
             cur = [self.power_w(t, p.temp_c, limits=limits, limited=lim)
                    for (t, p), lim in zip(locals_, limited, strict=True)]
             saved = sum((a[0] - b[0]) * p.hours for a, b, (_, p) in zip(prev, cur, locals_, strict=True))

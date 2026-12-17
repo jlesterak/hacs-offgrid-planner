@@ -172,6 +172,7 @@ SENSORS: tuple[PlannerSensorDescription, ...] = (
         key="shed_level", state_class=SensorStateClass.MEASUREMENT,
         value=lambda d: len(_planning(d).shed_steps),
         attrs=lambda d: {"steps": _planning(d).shed_steps, "of": _planning(d).step_total,
+                         "restored": _planning(d).restored,
                          "generator_also_needed": _planning(d).generator_needed,
                          "saving_wh_per_day": round(_planning(d).shed_saving_wh_per_day),
                          "by_day": _by_day(_planning(d)), "next_shed": _next_shed(_planning(d))}),
