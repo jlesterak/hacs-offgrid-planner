@@ -17,7 +17,9 @@ This one assumes it isn't.
   you when your home location follows GPS. Fetched when online and cached, so planning continues offline.
   - **Bad week**: a pooled ensemble of 133 members (31 GFS, 51 ECMWF IFS, 51 ECMWF AIFS). Each member is
     compared with its own model's median, so a model that runs sunnier doesn't skew the ranking; the member at
-    the darkest 10% scales the main forecast day by day. Status `ensemble` shows each model's darkest-10% week
+    the darkest 30% scales the main forecast day by day (0.15.0; the darkest 10% over-saved: simulated, it curtailed
+    170-270 Wh/day of sun and left the pack ~55 %, while 30% still never went below the reserve). Status `ensemble`
+    shows each model's darkest-30% week
     ÷ its median, to see whether the models agree.
   - **Model comparison**: HRRR, NBM, HRDPS, ECMWF IFS, UKMO and GEM over the next 2 days. Solar today/tomorrow
     get `models_wh` (flat-array solar per model, with the main forecast as `Main`), `models_low_wh` and
@@ -45,6 +47,9 @@ This one assumes it isn't.
     the morning after, provided the night stays above the reserve. Works on any load (`NAS: 40 W, 24/7, 18-22
     unless full`). The planner decides each night of the week in order, before any shedding; a full charge it
     measured earlier today counts even after the SOC has dropped again. It only advises: nothing is switched.
+    A surplus load (runs only after a full charge): `47 W, 24/7, DC, unless full`. The clause takes hours only
+    (`9-10 unless full`); a duty such as `1 h/day in 7-21 unless full` can't be modelled and is reported as a
+    problem instead of being dropped silently.
     **Seen**: end a load with `seen <entity>` (`seen binary_sensor.nas_ping`, `seen light.accent`, or a number with
     a threshold, `seen sensor.inverter_output_voltage > 100`; add `unavailable = off` when the entity goes unavailable
     because the load is off, like an inverter's own datalogger) and the planner counts the hours it really runs each
@@ -104,7 +109,7 @@ binary sensors for tilt/shed/generator, **Forecast check** (diagnostic: each day
 shedding, is kept, about 35 days in its own small store, and scored against the battery: the measured net is the day's
 SOC change × capacity; state = the planning scenario's error one day ahead, forecast − measured Wh, negative = too
 dark; attributes give every scenario at 1 and 2 days ahead with `days`, `bias_wh`, `mae_wh` and `below`, the share of
-days that came out worse than forecast, about 0.1 for a well-calibrated 10 % bad week. Net energy, not the lowest
+days that came out worse than forecast, about 0.3 for a well-calibrated bad week (the 30 % quantile). Net energy, not the lowest
 SOC: a gloomy forecast pins the simulated SOC at 0 %. Shedding, tilting or a generator run make real days brighter
 than the no-action forecast; a full battery makes them look darker), **Aerosol optical depth** and **PM2.5 forecast** for the current hour
 (attributes: 24 h maxima and an hourly `forecast`), **Smoke next 24 h** (PM2.5 forecast to reach 35.5 µg/m³, the

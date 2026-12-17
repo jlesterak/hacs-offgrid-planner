@@ -104,3 +104,7 @@ AIR_LOOKAHEAD = timedelta(hours=24)
 
 SCENARIO_EXPECTED = "expected"
 SCENARIO_BAD = "bad_week"
+# The bad week is this quantile of the ensemble (0.15.0: 0.3, was 0.1). Simulated over gloom, mixed, sun and a 3-day
+# storm, 0.1 over-saved (170-270 Wh/day of sun curtailed, the pack ending ~55 %) and 0.3 still never went below the
+# reserve; planning on the plain forecast did (analysis/, 2026-12-17).
+BAD_WEEK_QUANTILE = 0.3

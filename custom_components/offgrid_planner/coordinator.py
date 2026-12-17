@@ -58,6 +58,7 @@ from .const import (
     NUMBER_RESERVE,
     NUMBER_SITE_HORIZON,
     PLAN_INTERVAL,
+    BAD_WEEK_QUANTILE,
     SCENARIO_BAD,
     SCENARIO_EXPECTED,
     SHED_STORAGE_KEY,
@@ -78,6 +79,7 @@ from .core.planner import (
     Plan,
     PlannerConfig,
     advice,
+    cycle_day,
     daily_summary,
     generator_runs_iso,
     level_by_day,
@@ -215,6 +217,9 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         self.step_items: list[dict[str, Any]] = []
         # Local dates (ISO, newest last) on which the measured SOC was full, for 'unless full' loads.
         self.full_days: list[str] = []
+        # The shed level published for the current cycle: {"cycle": ISO date, "level": n}. The next plan of the same
+        # cycle may raise it but not lower it (0.15.0: hourly replans flipped the lights).
+        self.held: dict[str, Any] = {}
         self._level: str | None = None  # the last power level, for its hysteresis
         self.learner: Learner | None = None
         self.learn_uid: str | None = None
@@ -260,6 +265,7 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         if stored is not None and "loads" in stored:
             self.load_items, self.step_items = stored["loads"], stored.get("steps", [])
             self.full_days = stored.get("full_days", [])
+            self.held = stored.get("held", {})
             return
         if stored is None or _is_legacy_seed(stored.get("items", [])):
             self.load_items = [_item(name, desc) for name, desc in DEFAULT_LOADS]
@@ -284,9 +290,10 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
             update()
 
     def _lists(self) -> dict[str, Any]:
-        return {"loads": self.load_items, "steps": self.step_items, "full_days": self.full_days}
+        return {"loads": self.load_items, "steps": self.step_items, "full_days": self.full_days, "held": self.held}
 
     async def async_save_lists(self) -> None:
+        self.held = {}  # an edited list is a new plan: let its level apply at once
         await self._shed_store.async_save(self._lists())
         self._notify_ui()
         await self.async_refresh()  # edits are rare: replan now rather than after the debounce
@@ -727,13 +734,17 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
         ensemble: dict[str, dict[str, float | int]] = {}
         if self._slow.get("ensemble") and self.opt(CONF_ENSEMBLE):
             members = parse_ensemble(self._slow["ensemble"])
-            scenarios[SCENARIO_BAD] = pessimistic(scenarios[SCENARIO_EXPECTED], members, 0.1, start=now, hours=168)
-            ensemble = ensemble_summary(members, 0.1, start=now, hours=168)
+            scenarios[SCENARIO_BAD] = pessimistic(scenarios[SCENARIO_EXPECTED], members, BAD_WEEK_QUANTILE,
+                                                 start=now, hours=168)
+            ensemble = ensemble_summary(members, BAD_WEEK_QUANTILE, start=now, hours=168)
 
         array, battery, load_model, generator, cfg = self._configs(loads, steps, tz)
         problems += load_model.problems()
+        now_cycle = cycle_day(now, dt_util.get_time_zone(tz))
+        held = ((now_cycle, int(self.held["level"]))
+                if self.held.get("cycle") == now_cycle.isoformat() and "level" in self.held else None)
         cfg = replace(cfg, full_today=today.isoformat() in self.full_days,
-                      prev_night_earned=(today - timedelta(days=1)).isoformat() in self.full_days)
+                      prev_night_earned=(today - timedelta(days=1)).isoformat() in self.full_days, held=held)
 
         # The simulation is CPU-bound (a few hundred ms on a Pi at most): keep it off the event loop.
         plan = await self.hass.async_add_executor_job(
@@ -742,6 +753,11 @@ class OffgridCoordinator(DataUpdateCoordinator[PlannerData]):
 
         daily = {name: daily_summary(sc, tz) for name, sc in plan.scenarios.items()}
         expected, planning = plan.scenarios[SCENARIO_EXPECTED], plan.scenarios[plan.planning_scenario]
+        if planning.shed_level is not None:
+            new_held = {"cycle": now_cycle.isoformat(), "level": planning.shed_level}
+            if new_held != self.held:
+                self.held = new_held
+                self._shed_store.async_delay_save(self._lists, 60)
         self._level, level_reason = power_level(expected, planning, soc, cfg.reserve_soc, self._level)
 
         zone = dt_util.get_time_zone(tz)

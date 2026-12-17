@@ -157,6 +157,7 @@ class Load:
     unless_full: Schedule | None = None
     schedule_given: bool = True  # False: watts only, no hours or schedule, so it counts as 24/7
     seen: Seen | None = None  # an entity that shows when it actually runs (for the schedule check only)
+    note: str | None = None  # text the parser could not use, reported as a problem instead of dropped silently
 
     def describe(self) -> str:
         when = self.schedule.describe()
@@ -267,6 +268,7 @@ class LoadModel:
             if ld.in_use and not ld.schedule_given:
                 out.append(f"Load '{ld.name}': no hours or schedule, so it counts as 24/7 "
                            f"({ld.watts * 24 / 1000:.2f} kWh/day). Add '24/7' or its hours (e.g. '2 h/day in 8-20').")
+        out += [f"Load '{ld.name}': {ld.note}" for ld in self.loads if ld.in_use and ld.note]
         out += self._base_overlap_problems()
         out += self._duty_outside_supply()
         return out
@@ -498,6 +500,7 @@ def parse_load(summary: str, description: str | None, completed: bool = False) -
         return None
     # '7-21 unless full' is its own schedule; keep it out of the load's normal one.
     unless_full = None
+    note = None
     # A comma before it ('7-21, unless full') still means the same thing.
     plain_text = re.sub(r"\s*[,;]\s*(?=unless\s+full\b)", " ", re.sub(r"\(.*?\)", "", text), flags=re.I)
     segments = re.split(r"([,;])", plain_text)
@@ -505,6 +508,11 @@ def parse_load(summary: str, description: str | None, completed: bool = False) -
         if re.search(r"\bunless\s+full\b", seg, re.I):
             parsed = parse_schedule(seg)
             unless_full = parsed if parsed.rules else Schedule.never()
+            dropped = _H.search(seg) or re.search(r"\b(every|twice|times?)\b", seg, re.I)
+            if dropped:
+                # Only hours work here ('9-10 unless full'); a duty or frequency used to vanish (2026-12-16, NAS).
+                note = (f"'{dropped.group(0).strip()}' in an 'unless full' clause is ignored: give hours instead, "
+                        f"e.g. '9-10 unless full'")
             segments[i] = ""
             text = "".join(segments)
             break
@@ -532,6 +540,7 @@ def parse_load(summary: str, description: str | None, completed: bool = False) -
         every_days=_every_days(re.sub(r"\(.*?\)", "", low)),  # notes in brackets don't count
         unless_full=unless_full,
         seen=seen,
+        note=note,
     )
 
 

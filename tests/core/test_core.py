@@ -707,3 +707,55 @@ def test_shed_spreads_over_cycles_without_a_full_charge_between():
     assert sc.with_plan.min_soc >= 20
     assert sc.shed_level > 0  # was 0 tonight, 3 tomorrow, 6 the day after
     assert min(first) > 0 and max(first) - min(first) <= 1
+
+
+def _spread_case(held=None, scenarios=("expected",), planning=None):
+    """The 2026-12-15 evening case (no full charge for three cycles), optionally with a held level."""
+    import zoneinfo
+
+    loads = tuple(parse_load(f"L{i}", "15 W, 6-23") for i in range(6))
+    steps = tuple(parse_step(f"{ld.name} → off", f"{ld.name}: off") for ld in loads)
+    lm = LoadModel(BaseLoad(heat_w_per_degc=0, baseline_w=20), loads, steps, tz=TZ)
+    now = dt.datetime(2026, 12, 15, 2, tzinfo=UTC)  # 19:00 in Phoenix
+    start = dt.datetime(2026, 12, 14, 7, tzinfo=UTC)
+    wx = (week(start, *YUMA, sky=0.5, days=1) + week(start + dt.timedelta(days=1), *YUMA, sky=0.3, days=2)
+          + week(start + dt.timedelta(days=3), *YUMA, sky=1.0, days=6))
+    cfg = PlannerConfig(reserve_soc=20, tilt=TiltPlan(tilt_deg=0, tz=TZ), held=held)
+    plan = make_plan({name: wx for name in scenarios}, now, 70, *YUMA, ArrayConfig(), BatteryConfig(), lm,
+                     GeneratorConfig(tz=TZ), cfg, planning)
+    return plan, cycle_day(now, zoneinfo.ZoneInfo(TZ))
+
+
+def test_held_level_is_not_lowered_within_its_cycle():
+    # 2026-12-16: hourly replans moved today's level 7 -> 0 -> 7 and the lights followed. 0.15.0 holds it.
+    raw_plan, today = _spread_case()
+    raw = raw_plan.scenarios["expected"]
+    plan, _ = _spread_case(held=(today, raw.shed_level + 2))
+    sc = plan.scenarios["expected"]
+    assert sc.shed_level == raw.shed_level + 2
+    assert sc.with_plan.min_soc >= 20
+    later, raw_later = [lv for _, lv in sc.day_levels[1:]], [lv for _, lv in raw.day_levels[1:]]
+    assert all(a <= b for a, b in zip(later, raw_later, strict=True))  # today's extra saving can only help later
+    # A level held for another cycle (yesterday's) does not carry over: it drops at noon.
+    old, _ = _spread_case(held=(today - dt.timedelta(days=1), raw.shed_level + 2))
+    assert old.scenarios["expected"].shed_level == raw.shed_level
+
+
+def test_hold_applies_to_the_planning_scenario_only():
+    raw_plan, today = _spread_case()
+    raw = raw_plan.scenarios["expected"].shed_level
+    plan, _ = _spread_case(held=(today, raw + 2), scenarios=("expected", "bad_week"), planning="bad_week")
+    assert plan.scenarios["bad_week"].shed_level == raw + 2
+    assert plan.scenarios["expected"].shed_level == raw
+
+
+@pytest.mark.parametrize(("text", "flagged"), [
+    ("47 W measured, 24/7, DC, 1 h/day in 7-21 unless full", True),  # Jake's NAS line, 2026-12-16
+    ("47 W, 24/7, DC, 9-10 unless full", False),
+    ("47 W, 24/7, DC, unless full", False),
+    ("35 W idle, 24/7, supply, 7-21 unless full", False),
+])
+def test_unless_full_clause_reports_what_it_cannot_use(text, flagged):
+    ld = parse_load("NAS", text)
+    lm = LoadModel(BaseLoad(), (ld,), (), tz=TZ)
+    assert any("unless full" in p for p in lm.problems()) == flagged

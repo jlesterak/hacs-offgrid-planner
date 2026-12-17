@@ -47,6 +47,8 @@ class PlannerConfig:
     # before noon). The simulation only sees the hours from now on.
     full_today: bool = False
     prev_night_earned: bool = False
+    # (cycle day, level) published earlier in this cycle: today's level is not lowered below it (live plans only).
+    held: tuple[dt.date, int] | None = None
 
 
 @dataclass
@@ -250,6 +252,22 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
                     break
                 levels, chosen = trial, res
 
+    now_cycle = cycle_day(now, zone)
+    cyc_now = cycle_days.index(now_cycle) if now_cycle in cycle_days else 0
+    if (not generator_needed and cfg.report_today and cfg.held and cfg.held[0] == now_cycle and levels
+            and levels[cyc_now] < min(cfg.held[1], n)):
+        # Hold: within a cycle the published level only rises. The hourly replan moved today's level 7 -> 0 -> 7
+        # on forecast noise, and the lights followed (2026-12-16); it can drop again at the next cycle (noon).
+        levels[cyc_now] = min(cfg.held[1], n)
+        chosen = run(levels)
+        # What today now saves may let later cycles shed less.
+        for d in range(len(cycle_days) - 1, cyc_now, -1):
+            while levels[d] > 0:
+                trial = levels[:d] + [levels[d] - 1] + levels[d + 1:]
+                res = run(trial)
+                if res.min_soc < reserve:
+                    break
+                levels, chosen = trial, res
     if generator_needed:
         levels = [n] * len(cycle_days)
         plan_load = load_for(levels, limited)
@@ -257,8 +275,6 @@ def plan_scenario(name: str, periods: list[WeatherPeriod], now: dt.datetime, soc
     else:
         plan_load = load_for(levels, limited)
     today_i = plan_days.index(today) if today in plan_days else 0
-    now_cycle = cycle_day(now, zone)
-    cyc_now = cycle_days.index(now_cycle) if now_cycle in cycle_days else 0
     applied = 0 if not levels else levels[cyc_now] if cfg.report_today else max(levels, default=0)
     shed_level = None if generator_needed else applied
     next_shed = None
@@ -509,8 +525,9 @@ def make_plan(scenarios: dict[str, list[WeatherPeriod]], now: dt.datetime, soc_n
               lat: float, lon: float, array: ArrayConfig, battery: BatteryConfig, loads: LoadModel,
               generator: GeneratorConfig | None, cfg: PlannerConfig,
               planning_scenario: str | None = None) -> Plan:
-    plans = {name: plan_scenario(name, periods, now, soc_now, lat, lon, array, battery, loads,
-                                 generator, cfg)
+    # The hold belongs to the published (planning) scenario; the others stay plain forecasts.
+    plans = {name: plan_scenario(name, periods, now, soc_now, lat, lon, array, battery, loads, generator,
+                                 cfg if planning_scenario in (None, name) else replace(cfg, held=None))
              for name, periods in scenarios.items() if periods}
     if not plans:
         raise ValueError("no weather scenarios")
